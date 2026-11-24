@@ -12,10 +12,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/kayushkin/healthcheck/internal/discordwebhook"
+	"github.com/kayushkin/healthcheck/internal/discordbot"
 )
 
-// The environment variables the probe reads. Every one but the webhook URL
+// The environment variables the probe reads. Every one but the bot token
 // can also be given as a flag, which wins.
 const (
 	environmentURL                 = "OUTSIDE_PROBE_URL"
@@ -23,14 +23,18 @@ const (
 	environmentTimeout             = "OUTSIDE_PROBE_TIMEOUT"
 	environmentFailuresBeforeAlert = "OUTSIDE_PROBE_FAILURES_BEFORE_ALERT"
 	environmentRepeatEvery         = "OUTSIDE_PROBE_REPEAT_EVERY"
-	// The webhook URL is a secret, so it is never a flag: flags show up in
+	// The bot token is a secret, so it is never a flag: flags show up in
 	// the process list.
-	environmentDiscordWebhookURL = "OUTSIDE_PROBE_DISCORD_WEBHOOK_URL"
+	environmentDiscordBotToken  = "OUTSIDE_PROBE_DISCORD_BOT_TOKEN"
+	environmentDiscordChannelID = "OUTSIDE_PROBE_DISCORD_CHANNEL_ID"
 )
 
 type settings struct {
-	url                 string
-	discordWebhookURL   string
+	url              string
+	discordBotToken  string
+	discordChannelID string
+	// discordAPIBaseURL is discordbot.DefaultAPIBaseURL; tests change it.
+	discordAPIBaseURL   string
 	interval            time.Duration
 	timeout             time.Duration
 	failuresBeforeAlert int
@@ -77,6 +81,7 @@ func loadSettings(args []string, getenv func(string) string) (settings, error) {
 	flags.StringVar(&loaded.url, "url", getenv(environmentURL), "the URL to GET; healthy is HTTP 200 with a JSON body whose ok is true (env "+environmentURL+")")
 	flags.DurationVar(&loaded.interval, "interval", interval, "time between checks (env "+environmentInterval+")")
 	flags.DurationVar(&loaded.timeout, "timeout", timeout, "how long one check may take (env "+environmentTimeout+")")
+	flags.StringVar(&loaded.discordChannelID, "discord-channel-id", getenv(environmentDiscordChannelID), "the Discord channel, or direct message channel, to post to (env "+environmentDiscordChannelID+")")
 	flags.IntVar(&loaded.failuresBeforeAlert, "failures-before-alert", failuresBeforeAlert, "failures in a row before the first alert (env "+environmentFailuresBeforeAlert+")")
 	flags.DurationVar(&loaded.repeatEvery, "repeat-every", repeatEvery, "time between repeat alerts while it stays down (env "+environmentRepeatEvery+")")
 	if err := flags.Parse(args); err != nil {
@@ -85,13 +90,18 @@ func loadSettings(args []string, getenv func(string) string) (settings, error) {
 	if flags.NArg() > 0 {
 		return settings{}, fmt.Errorf("unexpected arguments: %v", flags.Args())
 	}
-	loaded.discordWebhookURL = getenv(environmentDiscordWebhookURL)
+	loaded.discordBotToken = getenv(environmentDiscordBotToken)
+	loaded.discordAPIBaseURL = discordbot.DefaultAPIBaseURL
 
 	switch {
 	case loaded.url == "":
 		return settings{}, fmt.Errorf("no URL to probe: set -url or %s", environmentURL)
-	case loaded.discordWebhookURL == "":
-		return settings{}, fmt.Errorf("%s is not set, so the probe would have nowhere to alert", environmentDiscordWebhookURL)
+	case loaded.discordBotToken == "":
+		return settings{}, fmt.Errorf("%s is not set, so the probe could not alert", environmentDiscordBotToken)
+	case loaded.discordChannelID == "":
+		return settings{}, fmt.Errorf("no Discord channel: set -discord-channel-id or %s", environmentDiscordChannelID)
+	case !discordbot.IsChannelID(loaded.discordChannelID):
+		return settings{}, fmt.Errorf("Discord channel id %q is not all digits", loaded.discordChannelID)
 	case loaded.interval <= 0 || loaded.timeout <= 0 || loaded.repeatEvery <= 0:
 		return settings{}, errors.New("interval, timeout and repeat-every must be above zero")
 	case loaded.timeout >= loaded.interval:
@@ -118,11 +128,11 @@ type deepHealthBody struct {
 
 // prober holds the failure count and alert state between checks.
 type prober struct {
-	settings      settings
-	targetClient  *http.Client
-	webhookClient *http.Client
-	now           func() time.Time
-	logf          func(format string, args ...any)
+	settings     settings
+	targetClient *http.Client
+	bot          *discordbot.Bot
+	now          func() time.Time
+	logf         func(format string, args ...any)
 
 	consecutiveFailures int
 	firstFailureAt      time.Time
@@ -132,14 +142,18 @@ type prober struct {
 	lastAlertAt time.Time
 }
 
-func newProber(loaded settings, logf func(format string, args ...any)) *prober {
-	return &prober{
-		settings:      loaded,
-		targetClient:  &http.Client{Timeout: loaded.timeout},
-		webhookClient: &http.Client{Timeout: 10 * time.Second},
-		now:           time.Now,
-		logf:          logf,
+func newProber(loaded settings, logf func(format string, args ...any)) (*prober, error) {
+	bot, err := discordbot.New(loaded.discordAPIBaseURL, loaded.discordBotToken, loaded.discordChannelID, &http.Client{Timeout: 10 * time.Second})
+	if err != nil {
+		return nil, err
 	}
+	return &prober{
+		settings:     loaded,
+		targetClient: &http.Client{Timeout: loaded.timeout},
+		bot:          bot,
+		now:          time.Now,
+		logf:         logf,
+	}, nil
 }
 
 // check GETs the URL once.
@@ -201,7 +215,7 @@ func (p *prober) step(ctx context.Context) error {
 		}
 		message := fmt.Sprintf("**outside probe**: %s answers again. It was not answering from %s to %s.",
 			p.settings.url, formatTime(p.firstFailureAt), formatTime(now))
-		if err := discordwebhook.Post(ctx, p.webhookClient, p.settings.discordWebhookURL, message); err != nil {
+		if err := p.bot.Send(ctx, message); err != nil {
 			return fmt.Errorf("post recovery: %w", err)
 		}
 		p.logf("posted recovery of %s", p.settings.url)
@@ -226,7 +240,7 @@ func (p *prober) step(ctx context.Context) error {
 	}
 	message := fmt.Sprintf("**outside probe**: %s %s, since %s (%d failed checks in a row): %s",
 		p.settings.url, lead, formatTime(p.firstFailureAt), p.consecutiveFailures, describe(result))
-	if err := discordwebhook.Post(ctx, p.webhookClient, p.settings.discordWebhookURL, message); err != nil {
+	if err := p.bot.Send(ctx, message); err != nil {
 		return fmt.Errorf("post alert: %w", err)
 	}
 	p.logf("posted alert for %s", p.settings.url)

@@ -4,12 +4,11 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"net/http"
 	"sync"
 	"time"
 
 	"github.com/kayushkin/healthcheck/checker"
-	"github.com/kayushkin/healthcheck/internal/discordwebhook"
+	"github.com/kayushkin/healthcheck/internal/discordbot"
 )
 
 // discordDownRepostInterval is the least time between two "down" posts for
@@ -17,15 +16,14 @@ import (
 // and recovery only.
 const discordDownRepostInterval = 30 * time.Minute
 
-// discordNotifier posts to a Discord webhook when a listed check goes down
+// discordNotifier posts to a Discord channel as a bot when a listed check goes down
 // and when it recovers.
 type discordNotifier struct {
-	webhookURL string
-	checks     map[string]bool
-	hostLabel  string
-	describe   func(name string) string
-	client     *http.Client
-	now        func() time.Time
+	bot       *discordbot.Bot
+	checks    map[string]bool
+	hostLabel string
+	describe  func(name string) string
+	now       func() time.Time
 
 	mu sync.Mutex
 	// lastDownPostAt is when a down post for the check last went out.
@@ -35,17 +33,16 @@ type discordNotifier struct {
 	downPosted map[string]bool
 }
 
-func newDiscordNotifier(webhookURL string, checks []string, hostLabel string, describe func(name string) string) *discordNotifier {
+func newDiscordNotifier(bot *discordbot.Bot, checks []string, hostLabel string, describe func(name string) string) *discordNotifier {
 	listed := map[string]bool{}
 	for _, name := range checks {
 		listed[name] = true
 	}
 	return &discordNotifier{
-		webhookURL:     webhookURL,
+		bot:            bot,
 		checks:         listed,
 		hostLabel:      hostLabel,
 		describe:       describe,
-		client:         &http.Client{Timeout: 10 * time.Second},
 		now:            time.Now,
 		lastDownPostAt: map[string]time.Time{},
 		downPosted:     map[string]bool{},
@@ -91,7 +88,7 @@ func (d *discordNotifier) statusChanged(name string, oldStatus, newStatus checke
 	}
 	d.mu.Unlock()
 
-	if err := discordwebhook.Post(context.Background(), d.client, d.webhookURL, content); err != nil {
+	if err := d.bot.Send(context.Background(), content); err != nil {
 		log.Printf("DISCORD: post about %s failed: %v", name, err)
 	}
 }

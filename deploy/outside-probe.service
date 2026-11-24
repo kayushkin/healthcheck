@@ -4,7 +4,8 @@
 #   systemctl --user daemon-reload && systemctl --user enable outside-probe
 # Then write the environment file below (mode 600) with at least
 #   OUTSIDE_PROBE_URL=https://<host>/<deep health path>
-#   OUTSIDE_PROBE_DISCORD_WEBHOOK_URL=<webhook URL>
+#   OUTSIDE_PROBE_DISCORD_BOT_TOKEN=<bot token>
+#   OUTSIDE_PROBE_DISCORD_CHANNEL_ID=<channel id, digits>
 # and start it. Without the file the unit refuses to start.
 [Unit]
 Description=Outside probe: alert on Discord when a watched host stops answering

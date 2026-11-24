@@ -122,49 +122,72 @@ discord_alerts:
   checks: [memory, bridge-unit, machine stats from this server]
 `
 
-func TestNoDiscordWebhookMeansNoPostingAndNoError(t *testing.T) {
-	t.Setenv(discordWebhookURLEnvironmentVariable, "")
+// setDiscordEnvironment sets both Discord variables for one test.
+func setDiscordEnvironment(t *testing.T, token, channelID string) {
+	t.Helper()
+	t.Setenv(discordBotTokenEnvironmentVariable, token)
+	t.Setenv(discordChannelIDEnvironmentVariable, channelID)
+}
+
+func TestNoDiscordBotSettingsMeansNoPostingAndNoError(t *testing.T) {
+	setDiscordEnvironment(t, "", "")
 	cfg, err := LoadConfig(writeConfig(t, configWithDiscordAlerts))
 	if err != nil {
-		t.Fatalf("discord_alerts without a webhook must load: %v", err)
+		t.Fatalf("discord_alerts without bot settings must load: %v", err)
 	}
-	if cfg.DiscordWebhookURL != "" {
-		t.Errorf("want no webhook URL, got one")
+	if cfg.DiscordDeliveryOn() {
+		t.Error("want Discord delivery off")
 	}
 }
 
-func TestDiscordWebhookComesFromTheEnvironment(t *testing.T) {
-	t.Setenv(discordWebhookURLEnvironmentVariable, "https://discord.example/api/webhooks/1/secret")
+func TestDiscordBotSettingsComeFromTheEnvironment(t *testing.T) {
+	setDiscordEnvironment(t, "test-token", "123456789012345678")
 	cfg, err := LoadConfig(writeConfig(t, configWithDiscordAlerts))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.DiscordWebhookURL != "https://discord.example/api/webhooks/1/secret" {
-		t.Errorf("webhook URL not read from the environment")
+	if !cfg.DiscordDeliveryOn() || cfg.DiscordBotToken != "test-token" || cfg.DiscordChannelID != "123456789012345678" {
+		t.Errorf("bot settings not read from the environment")
+	}
+}
+
+func TestDiscordTokenWithoutChannelFailsNamingTheChannel(t *testing.T) {
+	setDiscordEnvironment(t, "test-token", "")
+	_, err := LoadConfig(writeConfig(t, configWithDiscordAlerts))
+	if err == nil || !strings.Contains(err.Error(), discordChannelIDEnvironmentVariable+" is not") {
+		t.Errorf("want an error naming the missing %s, got %v", discordChannelIDEnvironmentVariable, err)
+	}
+	if err != nil && strings.Contains(err.Error(), "test-token") {
+		t.Errorf("the error repeats the token: %v", err)
+	}
+}
+
+func TestDiscordChannelWithoutTokenFailsNamingTheToken(t *testing.T) {
+	setDiscordEnvironment(t, "", "123")
+	_, err := LoadConfig(writeConfig(t, configWithDiscordAlerts))
+	if err == nil || !strings.Contains(err.Error(), discordBotTokenEnvironmentVariable+" is not") {
+		t.Errorf("want an error naming the missing %s, got %v", discordBotTokenEnvironmentVariable, err)
+	}
+}
+
+func TestDiscordChannelIDMustBeDigits(t *testing.T) {
+	setDiscordEnvironment(t, "test-token", "alerts-channel")
+	_, err := LoadConfig(writeConfig(t, configWithDiscordAlerts))
+	if err == nil || !strings.Contains(err.Error(), "all digits") {
+		t.Errorf("a channel id that is not digits must fail at load, got %v", err)
 	}
 }
 
 func TestDiscordAlertsMustNameRealChecks(t *testing.T) {
-	t.Setenv(discordWebhookURLEnvironmentVariable, "")
+	setDiscordEnvironment(t, "", "")
 	_, err := LoadConfig(writeConfig(t, strings.Replace(configWithDiscordAlerts, "bridge-unit, machine", "bridge-unti, machine", 1)))
 	if err == nil || !strings.Contains(err.Error(), "bridge-unti") {
 		t.Errorf("a misspelled check name must fail at load, got %v", err)
 	}
 }
 
-func TestABadWebhookURLFailsWithoutPrintingIt(t *testing.T) {
-	t.Setenv(discordWebhookURLEnvironmentVariable, "not a url secret-part")
-	_, err := LoadConfig(writeConfig(t, configWithDiscordAlerts))
-	if err == nil {
-		t.Fatal("want an error for a webhook URL with no scheme")
-	}
-	if strings.Contains(err.Error(), "secret-part") {
-		t.Errorf("the error repeats the secret: %v", err)
-	}
-}
-
 func TestDeepHealthNeedsARealBridgeCheck(t *testing.T) {
-	t.Setenv(discordWebhookURLEnvironmentVariable, "")
+	setDiscordEnvironment(t, "", "")
 	_, err := LoadConfig(writeConfig(t, configWithDiscordAlerts+"deep_health: {bridge_service_check: nope}\n"))
 	if err == nil || !strings.Contains(err.Error(), "nope") {
 		t.Errorf("want an error naming the missing check, got %v", err)

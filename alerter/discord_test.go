@@ -1,7 +1,6 @@
 package alerter
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -11,25 +10,25 @@ import (
 	"time"
 
 	"github.com/kayushkin/healthcheck/checker"
-	"github.com/kayushkin/healthcheck/internal/discordwebhook"
+	"github.com/kayushkin/healthcheck/internal/discordbot"
 )
 
-type fakeWebhook struct {
+type fakeDiscord struct {
 	server *httptest.Server
 	mu     sync.Mutex
 	posts  []string
 	status int
 }
 
-func newFakeWebhook(t *testing.T) *fakeWebhook {
+func newFakeDiscord(t *testing.T) *fakeDiscord {
 	t.Helper()
-	hook := &fakeWebhook{status: http.StatusNoContent}
+	hook := &fakeDiscord{status: http.StatusNoContent}
 	hook.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Content string `json:"content"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			t.Errorf("webhook got a body that is not JSON: %v", err)
+			t.Errorf("Discord got a body that is not JSON: %v", err)
 		}
 		hook.mu.Lock()
 		hook.posts = append(hook.posts, body.Content)
@@ -41,21 +40,25 @@ func newFakeWebhook(t *testing.T) *fakeWebhook {
 	return hook
 }
 
-func (hook *fakeWebhook) received() []string {
+func (hook *fakeDiscord) received() []string {
 	hook.mu.Lock()
 	defer hook.mu.Unlock()
 	return append([]string(nil), hook.posts...)
 }
 
-func newTestNotifier(hook *fakeWebhook, now *time.Time) *discordNotifier {
-	notifier := newDiscordNotifier(hook.server.URL, []string{"memory", "llm-bridge"}, "test-host",
+func newTestNotifier(hook *fakeDiscord, now *time.Time) *discordNotifier {
+	bot, err := discordbot.New(hook.server.URL, "test-token", "123", http.DefaultClient)
+	if err != nil {
+		panic(err)
+	}
+	notifier := newDiscordNotifier(bot, []string{"memory", "llm-bridge"}, "test-host",
 		func(name string) string { return name + " reason" })
 	notifier.now = func() time.Time { return *now }
 	return notifier
 }
 
 func TestDiscordPostsDownAndRecovery(t *testing.T) {
-	hook := newFakeWebhook(t)
+	hook := newFakeDiscord(t)
 	now := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
 	notifier := newTestNotifier(hook, &now)
 
@@ -76,7 +79,7 @@ func TestDiscordPostsDownAndRecovery(t *testing.T) {
 }
 
 func TestDiscordPostsAtMostOneDownPerCheckPer30Minutes(t *testing.T) {
-	hook := newFakeWebhook(t)
+	hook := newFakeDiscord(t)
 	now := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
 	notifier := newTestNotifier(hook, &now)
 
@@ -101,7 +104,7 @@ func TestDiscordPostsAtMostOneDownPerCheckPer30Minutes(t *testing.T) {
 }
 
 func TestDiscordIgnoresUnlistedChecksAndOtherChanges(t *testing.T) {
-	hook := newFakeWebhook(t)
+	hook := newFakeDiscord(t)
 	now := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
 	notifier := newTestNotifier(hook, &now)
 
@@ -119,35 +122,7 @@ func TestAlerterWithoutDiscordDoesNotPost(t *testing.T) {
 		t.Fatal(err)
 	}
 	if a.discord != nil {
-		t.Fatal("an alerter with no webhook must have no Discord notifier")
+		t.Fatal("an alerter with no Discord bot must have no Discord notifier")
 	}
 	a.OnStatusChange("memory", checker.StatusDegraded, checker.StatusDown)
-}
-
-func TestDiscordPostErrorsNeverShowTheWebhookURL(t *testing.T) {
-	hook := newFakeWebhook(t)
-	hook.status = http.StatusNotFound
-	err := discordwebhook.Post(context.Background(), http.DefaultClient, hook.server.URL+"/secret-token", "hi")
-	if err == nil || !strings.Contains(err.Error(), "404") {
-		t.Fatalf("want an HTTP 404 error, got %v", err)
-	}
-
-	unreachable := "http://127.0.0.1:1/secret-token"
-	err = discordwebhook.Post(context.Background(), http.DefaultClient, unreachable, "hi")
-	if err == nil {
-		t.Fatal("want a connection error")
-	}
-	if strings.Contains(err.Error(), "secret-token") {
-		t.Errorf("error repeats the webhook URL: %v", err)
-	}
-}
-
-func TestDiscordPostIsCutToDiscordsLimit(t *testing.T) {
-	hook := newFakeWebhook(t)
-	if err := discordwebhook.Post(context.Background(), http.DefaultClient, hook.server.URL, strings.Repeat("x", 5000)); err != nil {
-		t.Fatal(err)
-	}
-	if posts := hook.received(); len(posts) != 1 || len(posts[0]) != discordwebhook.ContentLimit {
-		t.Errorf("want one post of %d characters", discordwebhook.ContentLimit)
-	}
 }

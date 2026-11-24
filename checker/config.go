@@ -2,10 +2,10 @@ package checker
 
 import (
 	"fmt"
-	"net/url"
 	"os"
 	"time"
 
+	"github.com/kayushkin/healthcheck/internal/discordbot"
 	"gopkg.in/yaml.v3"
 )
 
@@ -36,16 +36,27 @@ type Config struct {
 	DeepHealth *DeepHealthConfig `yaml:"deep_health"`
 
 	// DiscordAlerts names the checks whose going down and recovering are
-	// posted to Discord. Posting happens only when DiscordWebhookURL is set.
+	// posted to Discord. Posting happens only when DiscordBotToken and
+	// DiscordChannelID are set.
 	DiscordAlerts *DiscordAlertsConfig `yaml:"discord_alerts"`
 
-	// DiscordWebhookURL comes from the environment variable named by
-	// discordWebhookURLEnvironmentVariable, never from the YAML: a webhook
-	// URL is a secret and config.yaml is tracked in git.
-	DiscordWebhookURL string `yaml:"-"`
+	// DiscordBotToken and DiscordChannelID come from the environment
+	// variables named below, never from the YAML: the token is a secret and
+	// config.yaml is tracked in git. Both empty means Discord delivery is
+	// off; exactly one set fails at load.
+	DiscordBotToken  string `yaml:"-"`
+	DiscordChannelID string `yaml:"-"`
 }
 
-const discordWebhookURLEnvironmentVariable = "HEALTHCHECK_DISCORD_WEBHOOK_URL"
+const (
+	discordBotTokenEnvironmentVariable  = "HEALTHCHECK_DISCORD_BOT_TOKEN"
+	discordChannelIDEnvironmentVariable = "HEALTHCHECK_DISCORD_CHANNEL_ID"
+)
+
+// DiscordDeliveryOn says whether the bot token and channel are both set.
+func (cfg *Config) DiscordDeliveryOn() bool {
+	return cfg.DiscordBotToken != "" && cfg.DiscordChannelID != ""
+}
 
 // DeepHealthConfig says which checks GET /api/deep-health reads.
 type DeepHealthConfig struct {
@@ -200,7 +211,8 @@ func LoadConfig(path string) (*Config, error) {
 	if err := cfg.validateDeepHealth(); err != nil {
 		return nil, err
 	}
-	cfg.DiscordWebhookURL = os.Getenv(discordWebhookURLEnvironmentVariable)
+	cfg.DiscordBotToken = os.Getenv(discordBotTokenEnvironmentVariable)
+	cfg.DiscordChannelID = os.Getenv(discordChannelIDEnvironmentVariable)
 	if err := cfg.validateDiscordAlerts(); err != nil {
 		return nil, err
 	}
@@ -252,14 +264,22 @@ func (cfg *Config) validateDeepHealth() error {
 }
 
 func (cfg *Config) validateDiscordAlerts() error {
-	if cfg.DiscordWebhookURL != "" {
-		if cfg.DiscordAlerts == nil {
-			return fmt.Errorf("%s is set but config has no discord_alerts, so nothing would post", discordWebhookURLEnvironmentVariable)
+	switch {
+	case cfg.DiscordBotToken != "" && cfg.DiscordChannelID == "":
+		return fmt.Errorf("%s is set but %s is not; set both for Discord alerts, or neither",
+			discordBotTokenEnvironmentVariable, discordChannelIDEnvironmentVariable)
+	case cfg.DiscordBotToken == "" && cfg.DiscordChannelID != "":
+		return fmt.Errorf("%s is set but %s is not; set both for Discord alerts, or neither",
+			discordChannelIDEnvironmentVariable, discordBotTokenEnvironmentVariable)
+	}
+	if cfg.DiscordDeliveryOn() {
+		if !discordbot.IsChannelID(cfg.DiscordChannelID) {
+			return fmt.Errorf("%s %q is not a Discord channel id: it must be all digits",
+				discordChannelIDEnvironmentVariable, cfg.DiscordChannelID)
 		}
-		parsed, err := url.Parse(cfg.DiscordWebhookURL)
-		if err != nil || parsed.Host == "" || (parsed.Scheme != "https" && parsed.Scheme != "http") {
-			// The value is a secret, so the error does not repeat it.
-			return fmt.Errorf("%s is not an http or https URL", discordWebhookURLEnvironmentVariable)
+		if cfg.DiscordAlerts == nil {
+			return fmt.Errorf("%s and %s are set but config has no discord_alerts, so nothing would post",
+				discordBotTokenEnvironmentVariable, discordChannelIDEnvironmentVariable)
 		}
 	}
 	if cfg.DiscordAlerts == nil {

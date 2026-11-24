@@ -11,6 +11,11 @@ import (
 	"time"
 )
 
+const (
+	testBotToken  = "test-token"
+	testChannelID = "123456789012345678"
+)
+
 // target is a fake deep health route whose answer a test sets.
 type target struct {
 	mu     sync.Mutex
@@ -31,13 +36,13 @@ func (tg *target) hang(delay time.Duration) {
 	tg.delay = delay
 }
 
-type webhook struct {
+type fakeDiscord struct {
 	mu    sync.Mutex
 	posts []string
 	fail  bool
 }
 
-func (hook *webhook) received() []string {
+func (hook *fakeDiscord) received() []string {
 	hook.mu.Lock()
 	defer hook.mu.Unlock()
 	return append([]string(nil), hook.posts...)
@@ -46,7 +51,7 @@ func (hook *webhook) received() []string {
 type fixture struct {
 	t      *testing.T
 	target *target
-	hook   *webhook
+	hook   *fakeDiscord
 	probe  *prober
 	now    time.Time
 }
@@ -70,13 +75,16 @@ func newFixture(t *testing.T) *fixture {
 	}))
 	t.Cleanup(targetServer.Close)
 
-	hook := &webhook{}
+	hook := &fakeDiscord{}
 	hookServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/channels/"+testChannelID+"/messages" || r.Header.Get("Authorization") != "Bot "+testBotToken {
+			t.Errorf("Discord got %s with Authorization %q", r.URL.Path, r.Header.Get("Authorization"))
+		}
 		var body struct {
 			Content string `json:"content"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			t.Errorf("webhook body: %v", err)
+			t.Errorf("Discord body: %v", err)
 		}
 		hook.mu.Lock()
 		defer hook.mu.Unlock()
@@ -90,14 +98,20 @@ func newFixture(t *testing.T) *fixture {
 	t.Cleanup(hookServer.Close)
 
 	f := &fixture{t: t, target: tg, hook: hook, now: time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)}
-	f.probe = newProber(settings{
+	probe, err := newProber(settings{
 		url:                 targetServer.URL + "/api/deep-health",
-		discordWebhookURL:   hookServer.URL,
+		discordBotToken:     testBotToken,
+		discordChannelID:    testChannelID,
+		discordAPIBaseURL:   hookServer.URL,
 		interval:            time.Minute,
 		timeout:             200 * time.Millisecond,
 		failuresBeforeAlert: 3,
 		repeatEvery:         15 * time.Minute,
 	}, t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.probe = probe
 	f.probe.now = func() time.Time { return f.now }
 	return f
 }
@@ -236,9 +250,10 @@ func TestAFailedPostIsTriedAgainNextCheck(t *testing.T) {
 
 func TestSettingsComeFromEnvironmentAndFlags(t *testing.T) {
 	environment := map[string]string{
-		environmentURL:               "https://example.test/api/deep-health",
-		environmentDiscordWebhookURL: "https://discord.example/hook",
-		environmentInterval:          "30s",
+		environmentURL:              "https://example.test/api/deep-health",
+		environmentDiscordBotToken:  testBotToken,
+		environmentDiscordChannelID: testChannelID,
+		environmentInterval:         "30s",
 	}
 	getenv := func(name string) string { return environment[name] }
 	loaded, err := loadSettings([]string{"-timeout", "5s"}, getenv)
@@ -246,19 +261,64 @@ func TestSettingsComeFromEnvironmentAndFlags(t *testing.T) {
 		t.Fatal(err)
 	}
 	if loaded.url != environment[environmentURL] || loaded.interval != 30*time.Second || loaded.timeout != 5*time.Second ||
-		loaded.failuresBeforeAlert != 3 || loaded.repeatEvery != 15*time.Minute {
+		loaded.failuresBeforeAlert != 3 || loaded.repeatEvery != 15*time.Minute ||
+		loaded.discordBotToken != testBotToken || loaded.discordChannelID != testChannelID ||
+		loaded.discordAPIBaseURL != "https://discord.com/api/v10" {
 		t.Errorf("unexpected settings: %+v", loaded)
-	}
-
-	delete(environment, environmentDiscordWebhookURL)
-	if _, err := loadSettings(nil, getenv); err == nil || !strings.Contains(err.Error(), environmentDiscordWebhookURL) {
-		t.Errorf("no webhook URL must refuse to start, got %v", err)
-	}
-	environment[environmentDiscordWebhookURL] = "https://discord.example/hook"
-	if _, err := loadSettings([]string{"-webhook", "x"}, getenv); err == nil {
-		t.Error("the webhook URL must not be accepted as a flag")
 	}
 	if _, err := loadSettings([]string{"-timeout", "1m"}, getenv); err == nil {
 		t.Error("a timeout as long as the interval must be refused")
+	}
+}
+
+// probeEnvironment is a complete, valid environment, less the names in
+// leaveOut.
+func probeEnvironment(leaveOut ...string) func(string) string {
+	environment := map[string]string{
+		environmentURL:              "https://example.test/api/deep-health",
+		environmentDiscordBotToken:  testBotToken,
+		environmentDiscordChannelID: testChannelID,
+	}
+	for _, name := range leaveOut {
+		delete(environment, name)
+	}
+	return func(name string) string { return environment[name] }
+}
+
+func TestRefusesToStartWithoutABotToken(t *testing.T) {
+	_, err := loadSettings(nil, probeEnvironment(environmentDiscordBotToken))
+	if err == nil || !strings.Contains(err.Error(), environmentDiscordBotToken) {
+		t.Errorf("want an error naming %s, got %v", environmentDiscordBotToken, err)
+	}
+}
+
+func TestRefusesToStartWithoutAChannelID(t *testing.T) {
+	_, err := loadSettings(nil, probeEnvironment(environmentDiscordChannelID))
+	if err == nil || !strings.Contains(err.Error(), environmentDiscordChannelID) {
+		t.Errorf("want an error naming %s, got %v", environmentDiscordChannelID, err)
+	}
+}
+
+func TestRefusesAChannelIDThatIsNotDigits(t *testing.T) {
+	_, err := loadSettings([]string{"-discord-channel-id", "alerts"}, probeEnvironment())
+	if err == nil || !strings.Contains(err.Error(), "all digits") {
+		t.Errorf("want a refusal for a channel id that is not digits, got %v", err)
+	}
+}
+
+func TestTheBotTokenIsNotAFlag(t *testing.T) {
+	_, err := loadSettings([]string{"-discord-bot-token", "x"}, probeEnvironment())
+	if err == nil {
+		t.Error("the bot token must not be accepted as a flag")
+	}
+}
+
+func TestAlertsPostAsTheBotToTheChannel(t *testing.T) {
+	// newFixture's fake Discord fails the test on any other path or header.
+	f := newFixture(t)
+	f.target.set(http.StatusBadGateway, "")
+	f.steps(3)
+	if posts := f.hook.received(); len(posts) != 1 {
+		t.Errorf("want one alert, got %q", posts)
 	}
 }

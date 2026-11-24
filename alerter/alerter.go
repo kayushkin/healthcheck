@@ -15,6 +15,7 @@ import (
 	"github.com/kayushkin/bus"
 	"github.com/kayushkin/healthcheck/checker"
 	"github.com/kayushkin/healthcheck/internal/bridgesession"
+	"github.com/kayushkin/healthcheck/internal/discordbot"
 )
 
 type Alerter struct {
@@ -23,16 +24,16 @@ type Alerter struct {
 	llmBridgeURL string
 	mu           sync.Mutex
 	logger       *log.Logger
-	// discord is nil unless a webhook URL is configured.
+	// discord is nil unless a Discord bot token and channel are configured.
 	discord *discordNotifier
 }
 
 // EnableDiscord makes status changes of the listed checks also post to the
-// Discord webhook: one post when a check goes down, at most every 30
-// minutes per check, and one when it recovers. hostLabel names this host in
-// each post; describe says why a check is down.
-func (a *Alerter) EnableDiscord(webhookURL string, checks []string, hostLabel string, describe func(name string) string) {
-	a.discord = newDiscordNotifier(webhookURL, checks, hostLabel, describe)
+// Discord channel through bot: one post when a check goes down, at most
+// every 30 minutes per check, and one when it recovers. hostLabel names this
+// host in each post; describe says why a check is down.
+func (a *Alerter) EnableDiscord(bot *discordbot.Bot, checks []string, hostLabel string, describe func(name string) string) {
+	a.discord = newDiscordNotifier(bot, checks, hostLabel, describe)
 }
 
 type HealthEvent struct {

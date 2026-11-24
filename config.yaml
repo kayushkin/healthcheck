@@ -38,8 +38,9 @@ resources:
 deep_health:
   bridge_service_check: llm-bridge
 
-# Posted to the Discord webhook in HEALTHCHECK_DISCORD_WEBHOOK_URL, which comes
-# from a host-local drop-in. Without it nothing posts.
+# Posted as a Discord bot to the channel in HEALTHCHECK_DISCORD_CHANNEL_ID, with
+# the token in HEALTHCHECK_DISCORD_BOT_TOKEN, both from a host-local drop-in.
+# Without them nothing posts.
 discord_alerts:
   checks:
     - memory

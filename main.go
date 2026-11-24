@@ -4,12 +4,15 @@ import (
 	"context"
 	"flag"
 	"log"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/kayushkin/healthcheck/alerter"
 	"github.com/kayushkin/healthcheck/checker"
+	"github.com/kayushkin/healthcheck/internal/discordbot"
 	"github.com/kayushkin/healthcheck/server"
 )
 
@@ -29,15 +32,19 @@ func main() {
 
 	c := checker.New(cfg)
 	switch {
-	case cfg.DiscordWebhookURL != "":
+	case cfg.DiscordDeliveryOn():
 		hostLabel, err := os.Hostname()
 		if err != nil {
 			log.Fatalf("Failed to read the hostname for Discord alerts: %v", err)
 		}
-		a.EnableDiscord(cfg.DiscordWebhookURL, cfg.DiscordAlerts.Checks, hostLabel, c.DescribeCheck)
-		log.Printf("Discord alerts on for %d checks", len(cfg.DiscordAlerts.Checks))
+		bot, err := discordbot.New(discordbot.DefaultAPIBaseURL, cfg.DiscordBotToken, cfg.DiscordChannelID, &http.Client{Timeout: 10 * time.Second})
+		if err != nil {
+			log.Fatalf("Failed to set up Discord alerts: %v", err)
+		}
+		a.EnableDiscord(bot, cfg.DiscordAlerts.Checks, hostLabel, c.DescribeCheck)
+		log.Printf("Discord alerts on: %d checks post as a bot to channel %s", len(cfg.DiscordAlerts.Checks), bot.ChannelID())
 	case cfg.DiscordAlerts != nil:
-		log.Printf("Discord alerts off: no webhook URL in the environment")
+		log.Printf("Discord alerts off: HEALTHCHECK_DISCORD_BOT_TOKEN and HEALTHCHECK_DISCORD_CHANNEL_ID are not set")
 	}
 	c.OnChange(a.OnStatusChange)
 	c.OnRestart(a.OnRestart)
