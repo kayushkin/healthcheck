@@ -104,22 +104,12 @@ func (c *Checker) checkAllResources() {
 	wg.Wait()
 }
 
-// measureResourceUsage is the production measurement behind Checker.measureResource.
-func measureResourceUsage(res ResourceConfig) (float64, string, error) {
-	switch res.Type {
-	case "disk":
-		return checkDisk(res.Path)
-	case "memory":
-		return checkMemory()
-	default:
-		return 0, "", fmt.Errorf("unknown resource type: %s", res.Type)
-	}
-}
-
 func (c *Checker) checkResource(res ResourceConfig) {
 	usagePct, detail, checkErr := c.measureResource(res)
 	var reading resourceReading
-	if checkErr != nil {
+	if notEnough, ok := isNotEnoughHistory(checkErr); ok {
+		reading = resourceReading{outcome: resourceReadingUnavailable, detail: notEnough.detail}
+	} else if checkErr != nil {
 		reading = resourceReading{outcome: resourceReadingFailed, err: checkErr}
 	} else {
 		reading = resourceReading{

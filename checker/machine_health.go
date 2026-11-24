@@ -37,6 +37,11 @@ const (
 	resourceTypeMachineReporting   = "machine_reporting"
 )
 
+// LocalMachineStatsSourceName is the resource name of this host's bridge
+// source: whether the bridge answered healthcheck's last read of its machine
+// stats. Deep health and Discord alerts name it.
+const LocalMachineStatsSourceName = "machine stats from this server"
+
 // localMachineStatsSourceKey keys this host's bridge among the sources.
 const localMachineStatsSourceKey = "this-server"
 
@@ -330,7 +335,7 @@ func machineSourceResourceKey(source *machineStatsSource) string {
 }
 
 func (c *Checker) recordMachineSourceReading(source *machineStatsSource, reading resourceReading) {
-	name := "machine stats from this server"
+	name := LocalMachineStatsSourceName
 	if source.key != localMachineStatsSourceKey {
 		name = "machine stats from " + source.peerServerName
 	}

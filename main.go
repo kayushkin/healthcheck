@@ -28,6 +28,17 @@ func main() {
 	}
 
 	c := checker.New(cfg)
+	switch {
+	case cfg.DiscordWebhookURL != "":
+		hostLabel, err := os.Hostname()
+		if err != nil {
+			log.Fatalf("Failed to read the hostname for Discord alerts: %v", err)
+		}
+		a.EnableDiscord(cfg.DiscordWebhookURL, cfg.DiscordAlerts.Checks, hostLabel, c.DescribeCheck)
+		log.Printf("Discord alerts on for %d checks", len(cfg.DiscordAlerts.Checks))
+	case cfg.DiscordAlerts != nil:
+		log.Printf("Discord alerts off: no webhook URL in the environment")
+	}
 	c.OnChange(a.OnStatusChange)
 	c.OnRestart(a.OnRestart)
 	c.OnPersistentAlert(a.OnPersistentAlert)

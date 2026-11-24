@@ -1,0 +1,22 @@
+# Runs on a machine other than the one it watches. Install:
+#   go build -o ~/bin/outside-probe ./cmd/outside-probe
+#   cp deploy/outside-probe.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload && systemctl --user enable outside-probe
+# Then write the environment file below (mode 600) with at least
+#   OUTSIDE_PROBE_URL=https://<host>/<deep health path>
+#   OUTSIDE_PROBE_DISCORD_WEBHOOK_URL=<webhook URL>
+# and start it. Without the file the unit refuses to start.
+[Unit]
+Description=Outside probe: alert on Discord when a watched host stops answering
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=%h/.config/outside-probe/outside-probe.env
+ExecStart=%h/bin/outside-probe
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=default.target

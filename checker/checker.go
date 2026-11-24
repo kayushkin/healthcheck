@@ -168,18 +168,27 @@ type Checker struct {
 	now             func() time.Time
 
 	machineHealth *machineHealthState
+
+	// cpuBusyWindows holds the samples of each sustained_cpu_busy resource,
+	// by resource name. Guarded by mu.
+	cpuBusyWindows map[string]*cpuBusyWindow
+
+	// lastFullPassFinishedAt is when Run last finished checking every
+	// service, resource and machine. Guarded by mu.
+	lastFullPassFinishedAt time.Time
 }
 
 func New(cfg *Config) *Checker {
 	c := &Checker{
-		config:          cfg,
-		states:          make(map[string]*ServiceState),
-		resourceStates:  make(map[string]*ResourceState),
-		history:         make(map[string][]uptimeRecord),
-		measureResource: measureResourceUsage,
-		now:             time.Now,
-		machineHealth:   newMachineHealthState(cfg.MachineHealth),
+		config:         cfg,
+		states:         make(map[string]*ServiceState),
+		resourceStates: make(map[string]*ResourceState),
+		history:        make(map[string][]uptimeRecord),
+		now:            time.Now,
+		machineHealth:  newMachineHealthState(cfg.MachineHealth),
+		cpuBusyWindows: make(map[string]*cpuBusyWindow),
 	}
+	c.measureResource = c.measureHostResource
 	for _, svc := range cfg.Services {
 		c.states[svc.Name] = &ServiceState{
 			Name:       svc.Name,
@@ -228,10 +237,7 @@ func (c *Checker) GetStates() []ServiceState {
 }
 
 func (c *Checker) Run(ctx context.Context) {
-	// Initial check
-	c.checkAll()
-	c.checkAllResources()
-	c.checkMachineHealth()
+	c.runFullPass()
 
 	ticker := time.NewTicker(c.config.CheckInterval)
 	defer ticker.Stop()
@@ -240,11 +246,22 @@ func (c *Checker) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			c.checkAll()
-			c.checkAllResources()
-			c.checkMachineHealth()
+			c.runFullPass()
 		}
 	}
+}
+
+// runFullPass checks every service, resource and machine once, and records
+// when it finished. The deep health route reads that time: a pass that
+// stops finishing means the host is too starved to run its own checks.
+func (c *Checker) runFullPass() {
+	c.checkAll()
+	c.checkAllResources()
+	c.checkMachineHealth()
+	finishedAt := c.now()
+	c.mu.Lock()
+	c.lastFullPassFinishedAt = finishedAt
+	c.mu.Unlock()
 }
 
 func (c *Checker) checkAll() {

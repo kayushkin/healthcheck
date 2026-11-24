@@ -17,10 +17,10 @@ type Server struct {
 }
 
 type StatusResponse struct {
-	Timestamp string                   `json:"timestamp"`
-	Services  []checker.ServiceState   `json:"services"`
-	Resources []checker.ResourceState  `json:"resources"`
-	Versions  []checker.VersionState   `json:"versions"`
+	Timestamp string                  `json:"timestamp"`
+	Services  []checker.ServiceState  `json:"services"`
+	Resources []checker.ResourceState `json:"resources"`
+	Versions  []checker.VersionState  `json:"versions"`
 }
 
 func New(c *checker.Checker, addr string) *Server {
@@ -31,15 +31,22 @@ func (s *Server) OnEscalate(fn func(name string, state checker.ResourceState)) {
 	s.onEscalate = fn
 }
 
-func (s *Server) Run() error {
+// Handler returns the routes, for Run and for tests.
+func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/status", s.handleStatus)
 	mux.HandleFunc("/api/health", s.handleHealth)
 	mux.HandleFunc("/api/check/", s.handleCheck)
 	mux.HandleFunc("/api/escalate/", s.handleEscalate)
+	if s.checker.DeepHealthEnabled() {
+		mux.HandleFunc("/api/deep-health", s.handleDeepHealth)
+	}
+	return mux
+}
 
+func (s *Server) Run() error {
 	log.Printf("Status API listening on %s", s.addr)
-	return http.ListenAndServe(s.addr, mux)
+	return http.ListenAndServe(s.addr, s.Handler())
 }
 
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
@@ -59,6 +66,26 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+}
+
+// handleDeepHealth answers 200 when the host is healthy and 503 when not,
+// with the same body either way. This route is published to the internet,
+// so the body holds only ok, checked_at and fixed failing codes.
+func (s *Server) handleDeepHealth(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	health := s.checker.DeepHealth()
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	if !health.OK {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}
+	if err := json.NewEncoder(w).Encode(health); err != nil {
+		log.Printf("deep-health: write answer: %v", err)
+	}
 }
 
 func (s *Server) handleEscalate(w http.ResponseWriter, r *http.Request) {

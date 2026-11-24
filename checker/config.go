@@ -2,6 +2,7 @@ package checker
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"time"
 
@@ -29,6 +30,37 @@ type Config struct {
 	// named by llmBridgeServiceTokenEnvironmentVariable, never from the YAML,
 	// because config.yaml is tracked in git.
 	LLMBridgeServiceToken string `yaml:"-"`
+
+	// DeepHealth turns on GET /api/deep-health. Absent means the route is
+	// not served.
+	DeepHealth *DeepHealthConfig `yaml:"deep_health"`
+
+	// DiscordAlerts names the checks whose going down and recovering are
+	// posted to Discord. Posting happens only when DiscordWebhookURL is set.
+	DiscordAlerts *DiscordAlertsConfig `yaml:"discord_alerts"`
+
+	// DiscordWebhookURL comes from the environment variable named by
+	// discordWebhookURLEnvironmentVariable, never from the YAML: a webhook
+	// URL is a secret and config.yaml is tracked in git.
+	DiscordWebhookURL string `yaml:"-"`
+}
+
+const discordWebhookURLEnvironmentVariable = "HEALTHCHECK_DISCORD_WEBHOOK_URL"
+
+// DeepHealthConfig says which checks GET /api/deep-health reads.
+type DeepHealthConfig struct {
+	// BridgeServiceCheck is the name of the service check that watches the
+	// bridge's unit. The bridge also counts as failing when the "machine
+	// stats from this server" resource's last read failed, so deep_health
+	// needs machine_health.
+	BridgeServiceCheck string `yaml:"bridge_service_check"`
+}
+
+// DiscordAlertsConfig lists the checks that post to Discord.
+type DiscordAlertsConfig struct {
+	// Checks are service or resource names from this file, or the
+	// "machine stats from this server" resource.
+	Checks []string `yaml:"checks"`
 }
 
 // llmBridgeServiceTokenEnvironmentVariable is the variable llm-bridge-server
@@ -119,10 +151,12 @@ type ServiceConfig struct {
 
 type ResourceConfig struct {
 	Name      string  `yaml:"name"`
-	Type      string  `yaml:"type"` // disk, memory
+	Type      string  `yaml:"type"` // disk, memory, swap, sustained_cpu_busy
 	Path      string  `yaml:"path,omitempty"`
 	Threshold float64 `yaml:"threshold"` // percent usage to alert at
-	CCAgent   bool    `yaml:"cc_agent"`  // spawn CC agent on alert
+	CCAgent   bool    `yaml:"cc_agent"`  // spawn CC agent on alert; disk and memory only
+	// Window is how long sustained_cpu_busy measures the busy share over.
+	Window time.Duration `yaml:"window,omitempty"`
 }
 
 type VersionConfig struct {
@@ -158,6 +192,92 @@ func LoadConfig(path string) (*Config, error) {
 			return nil, err
 		}
 	}
+	for i := range cfg.Resources {
+		if err := validateResourceConfig(cfg.CheckInterval, &cfg.Resources[i]); err != nil {
+			return nil, err
+		}
+	}
+	if err := cfg.validateDeepHealth(); err != nil {
+		return nil, err
+	}
+	cfg.DiscordWebhookURL = os.Getenv(discordWebhookURLEnvironmentVariable)
+	if err := cfg.validateDiscordAlerts(); err != nil {
+		return nil, err
+	}
 	cfg.LLMBridgeServiceToken = os.Getenv(llmBridgeServiceTokenEnvironmentVariable)
 	return &cfg, nil
+}
+
+func (cfg *Config) hasService(name string) bool {
+	for _, svc := range cfg.Services {
+		if svc.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+func (cfg *Config) hasResource(name string) bool {
+	for _, res := range cfg.Resources {
+		if res.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+func (cfg *Config) validateDeepHealth() error {
+	if cfg.DeepHealth == nil {
+		return nil
+	}
+	if cfg.DeepHealth.BridgeServiceCheck == "" {
+		return fmt.Errorf("deep_health.bridge_service_check is empty")
+	}
+	if !cfg.hasService(cfg.DeepHealth.BridgeServiceCheck) {
+		return fmt.Errorf("deep_health.bridge_service_check names %q, which is not a service in this file", cfg.DeepHealth.BridgeServiceCheck)
+	}
+	if cfg.MachineHealth == nil {
+		return fmt.Errorf("deep_health needs machine_health: the bridge counts as answering only when %q read it", LocalMachineStatsSourceName)
+	}
+	hasMemory := false
+	for _, res := range cfg.Resources {
+		if res.Type == resourceTypeMemory {
+			hasMemory = true
+		}
+	}
+	if !hasMemory {
+		return fmt.Errorf("deep_health needs a resource of type memory")
+	}
+	return nil
+}
+
+func (cfg *Config) validateDiscordAlerts() error {
+	if cfg.DiscordWebhookURL != "" {
+		if cfg.DiscordAlerts == nil {
+			return fmt.Errorf("%s is set but config has no discord_alerts, so nothing would post", discordWebhookURLEnvironmentVariable)
+		}
+		parsed, err := url.Parse(cfg.DiscordWebhookURL)
+		if err != nil || parsed.Host == "" || (parsed.Scheme != "https" && parsed.Scheme != "http") {
+			// The value is a secret, so the error does not repeat it.
+			return fmt.Errorf("%s is not an http or https URL", discordWebhookURLEnvironmentVariable)
+		}
+	}
+	if cfg.DiscordAlerts == nil {
+		return nil
+	}
+	if len(cfg.DiscordAlerts.Checks) == 0 {
+		return fmt.Errorf("discord_alerts.checks is empty")
+	}
+	for _, name := range cfg.DiscordAlerts.Checks {
+		if name == LocalMachineStatsSourceName {
+			if cfg.MachineHealth == nil {
+				return fmt.Errorf("discord_alerts.checks names %q, which needs machine_health", name)
+			}
+			continue
+		}
+		if !cfg.hasService(name) && !cfg.hasResource(name) {
+			return fmt.Errorf("discord_alerts.checks names %q, which is not a service or resource in this file", name)
+		}
+	}
+	return nil
 }

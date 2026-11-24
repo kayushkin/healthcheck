@@ -19,6 +19,37 @@ resources:
     threshold: 90
     cc_agent: true
 
+  # Swap and CPU may not set cc_agent: a remediation agent is one more process
+  # on a host already short of both. LoadConfig refuses it.
+  - name: swap
+    type: swap
+    threshold: 90
+
+  # Whole-host CPU busy share over the trailing window. Unknown until the
+  # samples cover the whole window, so it says nothing for 2h after a restart,
+  # and a burst shorter than the window cannot reach the threshold.
+  - name: cpu-sustained
+    type: sustained_cpu_busy
+    threshold: 80
+    window: 2h
+
+# GET /api/deep-health: 200 or 503 with {ok, checked_at, failing}. Published
+# to the internet without a login, for a probe on another machine.
+deep_health:
+  bridge_service_check: llm-bridge
+
+# Posted to the Discord webhook in HEALTHCHECK_DISCORD_WEBHOOK_URL, which comes
+# from a host-local drop-in. Without it nothing posts.
+discord_alerts:
+  checks:
+    - memory
+    - swap
+    - cpu-sustained
+    - disk-root
+    - llm-bridge
+    - machine stats from this server
+    - earlyoom
+
 # Drives, batteries and reporting of every machine connected to the bridge at
 # llm_bridge_url, and of the machines on the servers it is connected to. Each
 # becomes a resource in /api/status and alerts like disk-root, after
@@ -576,6 +607,14 @@ services:
   - name: llm-bridge
     type: systemd
     unit: llm-bridge
+    system_unit: true
+    auto_restart: true
+
+  # Kills session processes when RAM and swap are both nearly out, so the host
+  # does not stall. Its stopping is worth knowing about at once.
+  - name: earlyoom
+    type: systemd
+    unit: earlyoom
     system_unit: true
     auto_restart: true
 
