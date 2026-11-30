@@ -343,11 +343,6 @@ services:
     unit: scheduler
     auto_restart: true
 
-  - name: si
-    type: systemd
-    unit: si
-    auto_restart: true
-
 
   - name: llm-bridge-adapter
     type: systemd
