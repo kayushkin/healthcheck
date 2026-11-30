@@ -33,6 +33,18 @@ resources:
     threshold: 80
     window: 2h
 
+  # The disk under the Postgres cluster that llm-bridge-server's consolidation
+  # moves the stores into. Switched off until the landing: the landing's
+  # switch-callers phase writes HEALTHCHECK_POSTGRES_CHECKS_ENABLED=true into
+  # ~/.config/healthcheck/settings.env, which the unit reads at its next start.
+  # Today the cluster shares / with disk-root, so the two read alike; this one
+  # names Postgres in the alert, and keeps watching if the data moves.
+  - name: disk-postgres
+    type: disk
+    path: "/var/lib/postgresql/18/main"
+    threshold: 90
+    enabled_by_environment_variable: HEALTHCHECK_POSTGRES_CHECKS_ENABLED
+
 # GET /api/deep-health: 200 or 503 with {ok, checked_at, failing}. Published
 # to the internet without a login, for a probe on another machine.
 deep_health:
@@ -50,6 +62,8 @@ discord_alerts:
     - llm-bridge
     - machine stats from this server
     - earlyoom
+    - postgres
+    - disk-postgres
 
 # Drives, batteries and reporting of every machine connected to the bridge at
 # llm_bridge_url, and of the machines on the servers it is connected to. Each
@@ -73,6 +87,16 @@ machine_health:
     - machine_id: m_daa85af698b5575b  # a home server, on runner
 
 services:
+  # The Postgres server the consolidated bridge keeps every store in answers
+  # on its socket. Switched off until the landing, as disk-postgres is. Not
+  # auto_restart: the cluster is a system unit, and restarting it under a
+  # running bridge is a decision for a person.
+  - name: postgres
+    type: command
+    command: ["/usr/bin/pg_isready", "-h", "/var/run/postgresql", "-d", "bridge"]
+    expect_output: "accepting connections"
+    enabled_by_environment_variable: HEALTHCHECK_POSTGRES_CHECKS_ENABLED
+
   - name: nats
     type: systemd
     unit: nats

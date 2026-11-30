@@ -8,6 +8,9 @@ ExecStart=%h/bin/healthcheck -config %h/repos/healthcheck/config.yaml
 Restart=on-failure
 RestartSec=10
 Environment=HOME=%h
+# Host-local settings (HEALTHCHECK_POSTGRES_CHECKS_ENABLED, and where the
+# scripts reach the stores); the leading - starts the unit without the file.
+EnvironmentFile=-%h/.config/healthcheck/settings.env
 
 [Install]
 WantedBy=default.target

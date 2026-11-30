@@ -46,6 +46,19 @@ type Config struct {
 	// off; exactly one set fails at load.
 	DiscordBotToken  string `yaml:"-"`
 	DiscordChannelID string `yaml:"-"`
+
+	// SwitchedOffChecks names the services and resources this file declares
+	// whose enabled_by_environment_variable is not "true". LoadConfig takes
+	// them out of Services and Resources, so nothing checks or alerts on them,
+	// and keeps their names here so discord_alerts may name them ahead of the
+	// day they are switched on.
+	SwitchedOffChecks []SwitchedOffCheck `yaml:"-"`
+}
+
+// SwitchedOffCheck is one check left out because its switch is off.
+type SwitchedOffCheck struct {
+	Name                string
+	EnvironmentVariable string
 }
 
 const (
@@ -158,6 +171,12 @@ type ServiceConfig struct {
 	AutoRestart     bool          `yaml:"auto_restart,omitempty"`
 	RecoveryCommand []string      `yaml:"recovery_command,omitempty"` // run on AlertThreshold consecutive failures
 	RecoveryTimeout time.Duration `yaml:"recovery_timeout,omitempty"` // defaults to 90s
+	// EnabledByEnvironmentVariable, when set, names a variable that must be
+	// "true" for this check to run; unset or "false" leaves it out. A check
+	// written ahead of the day it applies (the consolidation's Postgres
+	// checks) is switched on by a host-local environment file, not by editing
+	// this tracked file.
+	EnabledByEnvironmentVariable string `yaml:"enabled_by_environment_variable,omitempty"`
 }
 
 type ResourceConfig struct {
@@ -168,6 +187,8 @@ type ResourceConfig struct {
 	CCAgent   bool    `yaml:"cc_agent"`  // spawn CC agent on alert; disk and memory only
 	// Window is how long sustained_cpu_busy measures the busy share over.
 	Window time.Duration `yaml:"window,omitempty"`
+	// EnabledByEnvironmentVariable works as ServiceConfig's does.
+	EnabledByEnvironmentVariable string `yaml:"enabled_by_environment_variable,omitempty"`
 }
 
 type VersionConfig struct {
@@ -208,6 +229,9 @@ func LoadConfig(path string) (*Config, error) {
 			return nil, err
 		}
 	}
+	if err := cfg.leaveOutSwitchedOffChecks(os.Getenv); err != nil {
+		return nil, err
+	}
 	if err := cfg.validateDeepHealth(); err != nil {
 		return nil, err
 	}
@@ -218,6 +242,63 @@ func LoadConfig(path string) (*Config, error) {
 	}
 	cfg.LLMBridgeServiceToken = os.Getenv(llmBridgeServiceTokenEnvironmentVariable)
 	return &cfg, nil
+}
+
+// checkSwitchedOn reads the variable a check's switch names: "true" is on,
+// unset, empty or "false" is off, and anything else is an error, so a typo
+// cannot leave a check silently off.
+func checkSwitchedOn(checkName, variable string, getenv func(string) string) (bool, error) {
+	if variable == "" {
+		return true, nil
+	}
+	switch value := getenv(variable); value {
+	case "true":
+		return true, nil
+	case "", "false":
+		return false, nil
+	default:
+		return false, fmt.Errorf("check %s: %s is %q; it takes true or false", checkName, variable, value)
+	}
+}
+
+// leaveOutSwitchedOffChecks takes every check whose switch is off out of
+// Services and Resources and names it in SwitchedOffChecks.
+func (cfg *Config) leaveOutSwitchedOffChecks(getenv func(string) string) error {
+	services := cfg.Services[:0:0]
+	for _, svc := range cfg.Services {
+		on, err := checkSwitchedOn(svc.Name, svc.EnabledByEnvironmentVariable, getenv)
+		if err != nil {
+			return err
+		}
+		if on {
+			services = append(services, svc)
+		} else {
+			cfg.SwitchedOffChecks = append(cfg.SwitchedOffChecks, SwitchedOffCheck{Name: svc.Name, EnvironmentVariable: svc.EnabledByEnvironmentVariable})
+		}
+	}
+	resources := cfg.Resources[:0:0]
+	for _, res := range cfg.Resources {
+		on, err := checkSwitchedOn(res.Name, res.EnabledByEnvironmentVariable, getenv)
+		if err != nil {
+			return err
+		}
+		if on {
+			resources = append(resources, res)
+		} else {
+			cfg.SwitchedOffChecks = append(cfg.SwitchedOffChecks, SwitchedOffCheck{Name: res.Name, EnvironmentVariable: res.EnabledByEnvironmentVariable})
+		}
+	}
+	cfg.Services, cfg.Resources = services, resources
+	return nil
+}
+
+func (cfg *Config) isSwitchedOff(name string) bool {
+	for _, check := range cfg.SwitchedOffChecks {
+		if check.Name == name {
+			return true
+		}
+	}
+	return false
 }
 
 func (cfg *Config) hasService(name string) bool {
@@ -295,7 +376,7 @@ func (cfg *Config) validateDiscordAlerts() error {
 			}
 			continue
 		}
-		if !cfg.hasService(name) && !cfg.hasResource(name) {
+		if !cfg.hasService(name) && !cfg.hasResource(name) && !cfg.isSwitchedOff(name) {
 			return fmt.Errorf("discord_alerts.checks names %q, which is not a service or resource in this file", name)
 		}
 	}

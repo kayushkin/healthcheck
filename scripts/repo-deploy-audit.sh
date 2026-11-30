@@ -144,6 +144,11 @@
 
 set -uo pipefail
 
+# The deploy-regression todo lives in noteboard today and in the bridge's
+# issues once the consolidation lands; the host settings file says which.
+. "$(dirname "${BASH_SOURCE[0]}")/lib/stores-behind-bridge.sh"
+stores_behind_bridge_load || exit 2
+
 REPOS_DIR="${REPOS_DIR:-$HOME/repos}"
 STATE_DIR="${STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/repo-build-audit}"
 REPORT="${REPORT:-$STATE_DIR/deploy-report.json}"
@@ -801,30 +806,28 @@ if [ "$regression_fail" -gt 0 ]; then
   # the reminder-coordinator (the only thing that nudges) carries it; never a
   # second todo and never a cron nudge of its own. Due now, so it is overdue
   # from the first morning it exists.
-  NOTEBOARD_URL="${NOTEBOARD_URL:-http://localhost:8191}"
   todo_title="⚠️ Deploy regression class: $regression_fail running-binary/parked-clone finding(s) — see body"
   todo_body="$(printf '%s\n\nWritten by repo-deploy-audit.sh at %s. Report: %s\n\n%s' "A running binary built from a commit not on its default branch or built dirty, or a main clone parked on a stale branch. Redeploy from main (or land/delete the branch); the audit rewrites this todo each morning and closes it the morning the class is empty." "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$REPORT" "$regression_lines")"
-  existing_id="$(curl -sf "$NOTEBOARD_URL/api/items?type=todo&status=open&tag=deploy-regression&limit=5" 2>/dev/null | python3 -c 'import sys,json
+  existing_id="$(store_curl -sf "$(todo_items_url)?type=todo&status=open&tag=deploy-regression&limit=5" 2>/dev/null | python3 -c 'import sys,json
 d=json.load(sys.stdin); items=d if isinstance(d,list) else d.get("items",[])
 print(items[0]["id"] if items else "")' 2>/dev/null || true)"
   payload="$(python3 -c 'import json,sys; print(json.dumps({"type":"todo","title":sys.argv[1],"body":sys.argv[2],"tags":["deploy-regression","ops"],"priority":1,"due_at":sys.argv[3]}))' "$todo_title" "$todo_body" "$(date -u +%Y-%m-%dT%H:%M:%SZ)")"
   if [ -n "$existing_id" ]; then
-    curl -sf -X PATCH "$NOTEBOARD_URL/api/items/$existing_id" -H 'Content-Type: application/json' -d "$payload" >/dev/null \
+    store_curl -sf -X PATCH "$(todo_items_url)/$existing_id" -H 'Content-Type: application/json' -d "$payload" >/dev/null \
       && echo "    noteboard todo $existing_id rewritten" || echo "    WARNING: could not rewrite noteboard todo $existing_id" >&2
   else
-    new_id="$(curl -sf -X POST "$NOTEBOARD_URL/api/items" -H 'Content-Type: application/json' -d "$payload" 2>/dev/null | python3 -c 'import sys,json; print(json.load(sys.stdin)["id"])' 2>/dev/null || true)"
+    new_id="$(store_curl -sf -X POST "$(todo_items_url)" -H 'Content-Type: application/json' -d "$payload" 2>/dev/null | python3 -c 'import sys,json; print(json.load(sys.stdin)["id"])' 2>/dev/null || true)"
     [ -n "$new_id" ] && echo "    noteboard todo $new_id filed" || echo "    WARNING: could not file the noteboard todo" >&2
   fi
   exit 3
 fi
 
 # Class empty: close the standing todo if one is open, so it is never stale.
-NOTEBOARD_URL="${NOTEBOARD_URL:-http://localhost:8191}"
-open_id="$(curl -sf "$NOTEBOARD_URL/api/items?type=todo&status=open&tag=deploy-regression&limit=5" 2>/dev/null | python3 -c 'import sys,json
+open_id="$(store_curl -sf "$(todo_items_url)?type=todo&status=open&tag=deploy-regression&limit=5" 2>/dev/null | python3 -c 'import sys,json
 d=json.load(sys.stdin); items=d if isinstance(d,list) else d.get("items",[])
 print(items[0]["id"] if items else "")' 2>/dev/null || true)"
 if [ -n "$open_id" ]; then
-  curl -sf -X PATCH "$NOTEBOARD_URL/api/items/$open_id" -H 'Content-Type: application/json' \
+  store_curl -sf -X PATCH "$(todo_items_url)/$open_id" -H 'Content-Type: application/json' \
     -d "{\"status\":\"done\",\"body\":\"Closed by repo-deploy-audit.sh at $(date -u +%Y-%m-%dT%H:%M:%SZ): the regression class is empty.\"}" >/dev/null \
     && echo "regression class empty — noteboard todo $open_id closed" || echo "WARNING: could not close noteboard todo $open_id" >&2
 fi

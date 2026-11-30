@@ -25,6 +25,10 @@ func main() {
 		log.Fatalf("Failed to load config: %v", err)
 	}
 
+	for _, check := range cfg.SwitchedOffChecks {
+		log.Printf("check %s is switched off: %s is not true", check.Name, check.EnvironmentVariable)
+	}
+
 	a, err := alerter.New(cfg.LogFile, cfg.NatsURL, cfg.LLMBridgeURL)
 	if err != nil {
 		log.Fatalf("Failed to create alerter: %v", err)

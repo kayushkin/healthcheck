@@ -111,6 +111,60 @@ mode="${1:-}"
 
 die() { echo "deploy-gate: $*" >&2; exit 2; }
 
+# WHERE REPO-STORE ANSWERS
+#
+# Today repo-store answers on its own at REPO_STORE_URL, with no credential.
+# llm-bridge-server's consolidation moves it into the bridge, at the bridge's
+# /repos/ prefix, as an operator route: the bridge's service token or a 401.
+# Two settings say which, read from the environment first and then from the
+# host-local settings file (HEALTHCHECK_SETTINGS_FILE, by default
+# ~/.config/healthcheck/settings.env, KEY=value lines, never sourced):
+#
+#   HEALTHCHECK_STORES_BRIDGE_URL         the bridge's address. Empty (the
+#                                         default): repo-store at REPO_STORE_URL,
+#                                         as before.
+#   HEALTHCHECK_STORES_BRIDGE_TOKEN_FILE  a file holding LLMBRIDGE_SERVICE_TOKEN=,
+#                                         by default the host's
+#                                         ~/.config/principal-gating-tokens.env.
+#
+# The landing's switch-callers phase writes the settings file. The token goes
+# to curl as a header read from a file descriptor, never on a command line.
+HEALTHCHECK_SETTINGS_FILE="${HEALTHCHECK_SETTINGS_FILE:-$HOME/.config/healthcheck/settings.env}"
+
+# healthcheck_setting <name> — the variable from the environment when set,
+# else its line in the settings file, else empty. The file is read, never
+# sourced, so nothing in it runs.
+healthcheck_setting() {
+  local name="$1"
+  if [ -n "${!name+x}" ]; then printf '%s' "${!name}"; return 0; fi
+  [ -f "$HEALTHCHECK_SETTINGS_FILE" ] || return 0
+  sed -n "s/^$name=//p" "$HEALTHCHECK_SETTINGS_FILE" | tail -1
+}
+
+STORES_BRIDGE_URL="$(healthcheck_setting HEALTHCHECK_STORES_BRIDGE_URL)"
+STORES_BRIDGE_URL="${STORES_BRIDGE_URL%/}"
+STORES_BRIDGE_TOKEN_FILE="$(healthcheck_setting HEALTHCHECK_STORES_BRIDGE_TOKEN_FILE)"
+STORES_BRIDGE_TOKEN_FILE="${STORES_BRIDGE_TOKEN_FILE:-$HOME/.config/principal-gating-tokens.env}"
+if [ -n "$STORES_BRIDGE_URL" ]; then
+  REPO_STORE_BASE="$STORES_BRIDGE_URL/repos"
+  [ -r "$STORES_BRIDGE_TOKEN_FILE" ] || die "HEALTHCHECK_STORES_BRIDGE_URL says repo-store is behind the bridge, and $STORES_BRIDGE_TOKEN_FILE, which should hold its service token, cannot be read"
+  STORES_BRIDGE_TOKEN="$(sed -n 's/^LLMBRIDGE_SERVICE_TOKEN=//p' "$STORES_BRIDGE_TOKEN_FILE" | head -1)"
+  [ -n "$STORES_BRIDGE_TOKEN" ] || die "HEALTHCHECK_STORES_BRIDGE_URL says repo-store is behind the bridge, and $STORES_BRIDGE_TOKEN_FILE holds no LLMBRIDGE_SERVICE_TOKEN"
+else
+  REPO_STORE_BASE="$REPO_STORE_URL"
+  STORES_BRIDGE_TOKEN=""
+fi
+
+# repo_store_curl <curl arguments> — curl with the bridge's service token
+# when repo-store is behind the bridge, and with nothing extra when it is not.
+repo_store_curl() {
+  if [ -n "$STORES_BRIDGE_TOKEN" ]; then
+    curl -H @<(printf 'X-LLM-Bridge-Service-Token: %s\n' "$STORES_BRIDGE_TOKEN") "$@"
+  else
+    curl "$@"
+  fi
+}
+
 command -v git >/dev/null || die "git not found"
 command -v python3 >/dev/null || die "python3 not found"
 
@@ -152,9 +206,9 @@ tree_faults() {
 repo_store() { # repo_store <method> <path> [json] → body on stdout, fails on non-2xx
   local method="$1" path="$2" body="${3:-}"
   if [ -n "$body" ]; then
-    curl -sfS -X "$method" -H 'Content-Type: application/json' -d "$body" "$REPO_STORE_URL$path"
+    repo_store_curl -sfS -X "$method" -H 'Content-Type: application/json' -d "$body" "$REPO_STORE_BASE$path"
   else
-    curl -sfS -X "$method" "$REPO_STORE_URL$path"
+    repo_store_curl -sfS -X "$method" "$REPO_STORE_BASE$path"
   fi
 }
 
@@ -165,7 +219,7 @@ urlencode() { python3 -c 'import sys,urllib.parse; print(urllib.parse.quote(sys.
 # repo_store_answers — true when repo-store takes a request at all. A 404 from
 # /by-path means "not registered"; no answer means nothing is known, and the
 # two must never be read as one.
-repo_store_answers() { curl -sfS -o /dev/null --max-time 5 "$REPO_STORE_URL/health" 2>/dev/null; }
+repo_store_answers() { repo_store_curl -sfS -o /dev/null --max-time 5 "$REPO_STORE_BASE/health" 2>/dev/null; }
 
 # go_module_of <tree> — the module path its go.mod declares, or empty.
 go_module_of() { [ -f "$1/go.mod" ] && sed -n 's/^module[[:space:]]\{1,\}\([^[:space:]]*\).*/\1/p' "$1/go.mod" | head -1; }
@@ -213,7 +267,7 @@ register_tree() {
     printf '  - %s\n' "$faults" >&2; return 1
   fi
   body="$(python3 -c 'import json,sys; print(json.dumps({"name":sys.argv[1],"path":sys.argv[2]}))' "$name" "$tree")"
-  repo_store POST /repos "$body" >/dev/null || { echo "deploy-gate: repo-store at $REPO_STORE_URL would not register $tree" >&2; return 1; }
+  repo_store POST /repos "$body" >/dev/null || { echo "deploy-gate: repo-store at $REPO_STORE_BASE would not register $tree" >&2; return 1; }
   echo "deploy-gate: registered $tree as $name"
 }
 
@@ -423,7 +477,7 @@ case "$mode" in
     ;;
 
   register)
-    repo_store_answers || die "repo-store at $REPO_STORE_URL does not answer: deploy repo-store first"
+    repo_store_answers || die "repo-store at $REPO_STORE_BASE does not answer: deploy repo-store first"
     register_failed=0
     register_tree "$top" || register_failed=1
     while IFS= read -r sibling; do
@@ -473,7 +527,7 @@ if ! repo_store_answers; then
   if [ "$(go_module_of "$top")" = "$repo_store_module" ]; then
     bootstrapping_repo_store=true
   else
-    refusals+=("repo-store at $REPO_STORE_URL does not answer, so whether this tree and its siblings are main clones cannot be checked: deploy repo-store first")
+    refusals+=("repo-store at $REPO_STORE_BASE does not answer, so whether this tree and its siblings are main clones cannot be checked: deploy repo-store first")
   fi
 fi
 
@@ -533,14 +587,14 @@ if not rows:
 d=rows[0]; age=int(time.time())-d["created_at"]
 ago=str(age//86400)+"d" if age>=86400 else str(age//3600)+"h" if age>=3600 else str(age//60)+"m"
 how="clean" if not d["refusals"] else "OVERRIDDEN: "+d["override_reason"]
-print("last deployed", d["commit_sha"][:9], "from", d["branch"] or "a detached HEAD", ago, "ago by", d.get("deployed_by") or "unknown,", how)')" || last_line="the deploy ledger at $REPO_STORE_URL could not be read"
+print("last deployed", d["commit_sha"][:9], "from", d["branch"] or "a detached HEAD", ago, "ago by", d.get("deployed_by") or "unknown,", how)')" || last_line="the deploy ledger at $REPO_STORE_BASE could not be read"
 fi
 
 report() {
   echo "deploy-gate: $(basename "$top") @ ${head_sha:0:9} on ${branch:-a detached HEAD} (default: ${default:-unknown})"
   echo "deploy-gate: $last_line"
   if $bootstrapping_repo_store; then
-    echo "deploy-gate: repo-store at $REPO_STORE_URL does not answer and this is repo-store: its own path checks wait for it to start; record registers this tree and its siblings"
+    echo "deploy-gate: repo-store at $REPO_STORE_BASE does not answer and this is repo-store: its own path checks wait for it to start; record registers this tree and its siblings"
   fi
   if [ "${#refusals[@]}" -eq 0 ]; then
     echo "deploy-gate: fit to deploy"
@@ -570,7 +624,7 @@ case "$mode" in
   record)
     if [ -z "$repo_id" ]; then
       # A repo repo-store has never heard of. Register it rather than lose the record.
-      repo_json="$(repo_store POST /repos "$(python3 -c 'import json,sys,os; print(json.dumps({"name":os.path.basename(sys.argv[1]),"path":sys.argv[1]}))' "$top")")" || die "could not register $top with repo-store at $REPO_STORE_URL; the deploy happened and is NOT recorded"
+      repo_json="$(repo_store POST /repos "$(python3 -c 'import json,sys,os; print(json.dumps({"name":os.path.basename(sys.argv[1]),"path":sys.argv[1]}))' "$top")")" || die "could not register $top with repo-store at $REPO_STORE_BASE; the deploy happened and is NOT recorded"
       repo_id="$(printf '%s' "$repo_json" | json_field id)"
     fi
     if [ "${#refusals[@]}" -gt 0 ] && [ -z "${DEPLOY_GATE_OVERRIDE:-}" ]; then
@@ -587,7 +641,7 @@ print(json.dumps({"commit_sha":sha,"branch":branch,"default_branch":default,"sou
   "refusals":refusals,"deployed_by":who}))
 PY
 )"
-    repo_store POST "/repos/$repo_id/deployments" "$payload" >/dev/null || die "repo-store at $REPO_STORE_URL refused or did not answer; the deploy happened and is NOT recorded. Payload: $payload"
+    repo_store POST "/repos/$repo_id/deployments" "$payload" >/dev/null || die "repo-store at $REPO_STORE_BASE refused or did not answer; the deploy happened and is NOT recorded. Payload: $payload"
     echo "deploy-gate: recorded ${head_sha:0:9} in the deploy ledger (repo $repo_id)"
     ;;
 

@@ -50,6 +50,7 @@ Reproduce:
 """
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -57,7 +58,50 @@ import urllib.request
 from pathlib import Path
 
 REPOS = Path.home() / "repos"
-NOTEBOARD = "http://localhost:8191/api/items"
+
+# Where open todos live. Today noteboard holds them, at its own address with no
+# credential. llm-bridge-server's consolidation makes them issues, at the
+# bridge's /issues/items, behind its service token. The same two settings as
+# scripts/lib/stores-behind-bridge.sh say which, from the environment first and
+# then from the host-local settings file (HEALTHCHECK_SETTINGS_FILE, by default
+# ~/.config/healthcheck/settings.env): HEALTHCHECK_STORES_BRIDGE_URL, empty for
+# standalone, and HEALTHCHECK_STORES_BRIDGE_TOKEN_FILE, a file holding
+# LLMBRIDGE_SERVICE_TOKEN=.
+SETTINGS_FILE = Path(os.environ.get("HEALTHCHECK_SETTINGS_FILE",
+                                    Path.home() / ".config/healthcheck/settings.env"))
+
+
+def healthcheck_setting(name):
+    """The variable from the environment when set, else its line in the
+    settings file, else empty. The file is read, never executed."""
+    if name in os.environ:
+        return os.environ[name]
+    value = ""
+    if SETTINGS_FILE.is_file():
+        for line in SETTINGS_FILE.read_text().splitlines():
+            if line.startswith(name + "="):
+                value = line[len(name) + 1:]
+    return value
+
+
+def todo_request(query):
+    """The request for open todos: noteboard's /api/items on its own, the
+    bridge's /issues/items with its service token once the stores moved."""
+    bridge = healthcheck_setting("HEALTHCHECK_STORES_BRIDGE_URL").rstrip("/")
+    if not bridge:
+        noteboard = os.environ.get("NOTEBOARD_URL", "http://localhost:8191")
+        return urllib.request.Request(f"{noteboard}/api/items?{query}")
+    token_file = Path(healthcheck_setting("HEALTHCHECK_STORES_BRIDGE_TOKEN_FILE")
+                      or Path.home() / ".config/principal-gating-tokens.env")
+    token = ""
+    for line in token_file.read_text().splitlines():
+        if line.startswith("LLMBRIDGE_SERVICE_TOKEN="):
+            token = line[len("LLMBRIDGE_SERVICE_TOKEN="):]
+            break
+    if not token:
+        sys.exit(f"FATAL: HEALTHCHECK_STORES_BRIDGE_URL names the bridge and {token_file} holds no LLMBRIDGE_SERVICE_TOKEN")
+    return urllib.request.Request(f"{bridge}/issues/items?{query}",
+                                  headers={"X-LLM-Bridge-Service-Token": token})
 
 # Raise this and re-check: the worker query is documented to come back FULL, and
 # a truncated list makes every count below an undercount that reads as a census.
@@ -203,7 +247,7 @@ def main():
             worktrees.append(d.name)
 
     todos = json.load(urllib.request.urlopen(
-        f"{NOTEBOARD}?type=todo&status=open&limit={LIMIT}"))
+        todo_request(f"type=todo&status=open&limit={LIMIT}")))
     if len(todos) >= LIMIT:
         sys.exit(f"FATAL: noteboard returned {len(todos)} == limit; raise LIMIT or this is a "
                  f"truncated list reporting itself as a census")

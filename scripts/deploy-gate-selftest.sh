@@ -19,7 +19,11 @@
 #   - a detached deploy's report waits for a bridge that is still starting, and
 #     gives up with a reason when the bridge stays down;
 #   - two detached deploys with one log path each write their own file, and the
-#     second does not empty the first's.
+#     second does not empty the first's;
+#   - with the host settings file naming the bridge, check, status and record
+#     reach repo-store at the bridge's /repos/ with its service token, a refused
+#     token or a missing token file is a refusal, and an empty environment
+#     variable puts repo-store back at REPO_STORE_URL.
 #
 # Usage: scripts/deploy-gate-selftest.sh     (exit 0 = all pinned)
 
@@ -162,6 +166,69 @@ else fail "second clone register: $(cat "$work/out")"; fi
 if (cd "$work/repos/user-of-copy" && "$gate" check) >"$work/out" 2>&1; then fail "check passed a build that reads a second clone"
 elif grep -q "is a second clone: repo-store has dependency at" "$work/out"; then pass "check refuses a build that reads a second clone"
 else fail "second clone check: $(cat "$work/out")"; fi
+
+# --- repo-store behind llm-bridge-server -------------------------------------
+# After the consolidation repo-store answers at the bridge's /repos/ prefix and
+# only to the bridge's service token. A stand-in bridge forwards /repos/<rest>
+# to the stand-in repo-store's /<rest> when the token is right, answers 401
+# when it is not, and logs each path it was asked.
+store_bridge_port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
+python3 - "$store_bridge_port" "$REPO_STORE_URL" "$work/store-bridge-asked" >"$work/store-bridge.log" 2>&1 <<'PY' &
+import sys,urllib.request,urllib.error
+from http.server import BaseHTTPRequestHandler,HTTPServer
+port,store,asked=int(sys.argv[1]),sys.argv[2],sys.argv[3]
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self,*args): pass
+    def forward(self,method):
+        body=self.rfile.read(int(self.headers.get("Content-Length",0) or 0)) if method=="POST" else None
+        with open(asked,"a") as f: f.write(method+" "+self.path+" token="+str(self.headers.get("X-LLM-Bridge-Service-Token"))+"\n")
+        if self.headers.get("X-LLM-Bridge-Service-Token")!="store-bridge-token":
+            self.send_response(401); self.end_headers(); return
+        if not self.path.startswith("/repos/"):
+            self.send_response(404); self.end_headers(); return
+        request=urllib.request.Request(store+self.path[len("/repos"):],data=body,method=method,headers={"Content-Type":"application/json"})
+        try: response=urllib.request.urlopen(request); code,data=response.status,response.read()
+        except urllib.error.HTTPError as error: code,data=error.code,error.read()
+        self.send_response(code); self.send_header("Content-Type","application/json"); self.end_headers(); self.wfile.write(data)
+    def do_GET(self): self.forward("GET")
+    def do_POST(self): self.forward("POST")
+HTTPServer(("127.0.0.1",port),Handler).serve_forever()
+PY
+store_bridge_pid=$!
+for _ in $(seq 1 50); do curl -s -o /dev/null "http://127.0.0.1:$store_bridge_port/" && break; sleep 0.1; done
+mkdir -p "$HOME/.config/healthcheck"
+echo "LLMBRIDGE_SERVICE_TOKEN=store-bridge-token" >"$work/store-bridge-tokens.env"
+printf 'HEALTHCHECK_STORES_BRIDGE_URL=http://127.0.0.1:%s\nHEALTHCHECK_STORES_BRIDGE_TOKEN_FILE=%s\n' "$store_bridge_port" "$work/store-bridge-tokens.env" \
+  >"$HOME/.config/healthcheck/settings.env"
+: >"$work/store-bridge-asked"
+if (cd "$work/repos/some-store" && "$gate" check) >"$work/out" 2>&1 \
+   && grep -q "^GET /repos/by-path?path=.* token=store-bridge-token$" "$work/store-bridge-asked" \
+   && grep -q "^GET /repos/health token=store-bridge-token$" "$work/store-bridge-asked"; then
+  pass "with the settings file naming the bridge, check asks repo-store at /repos/ with the service token"
+else fail "check through the bridge: $(cat "$work/out") asked: $(cat "$work/store-bridge-asked")"; fi
+if (cd "$work/repos/some-store" && "$gate" status) >"$work/out" 2>&1 && grep -q "fit to deploy" "$work/out"; then
+  pass "status works through the bridge"
+else fail "status through the bridge: $(cat "$work/out")"; fi
+if (cd "$work/repos/some-store" && "$gate" record) >"$work/out" 2>&1 \
+   && grep -q "^POST /repos/repos/[0-9]*/deployments token=store-bridge-token$" "$work/store-bridge-asked"; then
+  pass "record writes the deploy to the ledger through the bridge"
+else fail "record through the bridge: $(cat "$work/out") asked: $(cat "$work/store-bridge-asked")"; fi
+echo "LLMBRIDGE_SERVICE_TOKEN=the-wrong-token" >"$work/store-bridge-tokens.env"
+if (cd "$work/repos/some-store" && "$gate" check) >"$work/out" 2>&1; then fail "check passed with a token the bridge refuses"
+elif grep -q "repo-store at http://127.0.0.1:$store_bridge_port/repos does not answer" "$work/out"; then
+  pass "a token the bridge refuses is a refusal naming where repo-store was asked"
+else fail "wrong-token refusal: $(cat "$work/out")"; fi
+rm -f "$work/store-bridge-tokens.env"
+if (cd "$work/repos/some-store" && "$gate" check) >"$work/out" 2>&1; then fail "check passed with no token file"
+elif grep -q "cannot be read" "$work/out"; then pass "a missing token file stops the gate and says so"
+else fail "missing token file: $(cat "$work/out")"; fi
+: >"$work/store-bridge-asked"
+if (cd "$work/repos/some-store" && HEALTHCHECK_STORES_BRIDGE_URL= "$gate" check) >"$work/out" 2>&1 \
+   && [ ! -s "$work/store-bridge-asked" ]; then
+  pass "an empty HEALTHCHECK_STORES_BRIDGE_URL in the environment overrides the file: repo-store at REPO_STORE_URL, no bridge"
+else fail "environment override: $(cat "$work/out") asked: $(cat "$work/store-bridge-asked")"; fi
+rm -f "$HOME/.config/healthcheck/settings.env"
+kill "$store_bridge_pid" 2>/dev/null || true
 
 # --- the report to the session that started a detached deploy -----------------
 # A stand-in bridge answers /health and records each /sessions/<id>/send body.
