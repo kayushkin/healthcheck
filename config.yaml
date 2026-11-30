@@ -118,11 +118,6 @@ services:
     unit: inber-server
     auto_restart: true
 
-  - name: logstack
-    type: systemd
-    unit: logstack
-    auto_restart: true
-
   - name: model-store
     type: systemd
     unit: model-store

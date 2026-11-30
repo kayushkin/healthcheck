@@ -21,7 +21,6 @@ Infrastructure health monitor for Slava's services.
 | inber-server | HTTP + systemd | localhost:8200 |
 | model-store | HTTP | localhost:8150 |
 | bus | HTTP | localhost:8100 |
-| logstack | HTTP | localhost:8088 |
 | openclaw-gateway | command | `openclaw gateway status` |
 | openclaw-bus | systemd | user service |
 | ssh-tunnels | systemd | user service |
