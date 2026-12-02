@@ -633,11 +633,15 @@ services:
     system_unit: true
     auto_restart: true
 
-  - name: bookstack
-    type: systemd
-    unit: bookstack
-    system_unit: true
-    auto_restart: true
+  # bookstack is out from 2026-12-02 until the consolidation landing is done:
+  # its audiobooks wait on another machine to leave disk room for the landing,
+  # and bookstack stays stopped meanwhile so it does not rebuild its works
+  # store without them. Put this check back when they return:
+  #   - name: bookstack
+  #     type: systemd
+  #     unit: bookstack
+  #     system_unit: true
+  #     auto_restart: true
 
   - name: sheetstack
     type: systemd
