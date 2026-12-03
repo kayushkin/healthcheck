@@ -142,49 +142,9 @@ services:
     unit: inber-server
     auto_restart: true
 
-  - name: model-store
-    type: systemd
-    unit: model-store
-    auto_restart: true
-
-  - name: agent-store
-    type: systemd
-    unit: agent-store
-    auto_restart: true
-
-  - name: skill-store
-    type: systemd
-    unit: skill-store
-    auto_restart: true
-
-  - name: tool-store
-    type: systemd
-    unit: tool-store
-    auto_restart: true
-
-  - name: repo-store
-    type: systemd
-    unit: repo-store
-    auto_restart: true
-
-  - name: bundle-store
-    type: systemd
-    unit: bundle-store
-    auto_restart: true
-
   - name: event-store
     type: systemd
     unit: event-store
-    auto_restart: true
-
-  - name: permission-store
-    type: systemd
-    unit: permission-store
-    auto_restart: true
-
-  - name: kanban-store
-    type: systemd
-    unit: kanban-store
     auto_restart: true
 
   - name: quote-store
@@ -195,64 +155,9 @@ services:
   # Google Messages for web into Matrix (repo gmessages-web-bridge). Healthy
   # means the service runs; whether the Mac's Chrome is feeding it shows in
   # its journal, not here.
-  - name: gmessages-web-bridge
-    type: systemd
-    unit: gmessages-web-bridge
-    auto_restart: true
-
-  - name: eval-store
-    type: systemd
-    unit: eval-store
-    auto_restart: true
-
-  - name: prediction-store
-    type: systemd
-    unit: prediction-store
-    auto_restart: true
-
-  - name: principal-store
-    type: systemd
-    unit: principal-store
-    auto_restart: true
-
-  - name: rule-store
-    type: systemd
-    unit: rule-store
-    auto_restart: true
-
-  - name: file-store
-    type: systemd
-    unit: file-store
-    auto_restart: true
-
   - name: article-store
     type: systemd
     unit: article-store
-    auto_restart: true
-
-  - name: work-graph-store
-    type: systemd
-    unit: work-graph-store
-    auto_restart: true
-
-  - name: project-store
-    type: systemd
-    unit: project-store
-    auto_restart: true
-
-  - name: people-store
-    type: systemd
-    unit: people-store
-    auto_restart: true
-
-  - name: budget-store
-    type: systemd
-    unit: budget-store
-    auto_restart: true
-
-  - name: short-name-store
-    type: systemd
-    unit: short-name-store
     auto_restart: true
 
   - name: voice-intake
@@ -270,56 +175,6 @@ services:
   - name: speech-server
     type: systemd
     unit: speech-server
-    auto_restart: true
-
-  - name: sign-in-store
-    type: systemd
-    unit: sign-in-store
-    auto_restart: true
-
-  - name: journal-store
-    type: systemd
-    unit: journal-store
-    auto_restart: true
-
-  - name: photo-store
-    type: systemd
-    unit: photo-store
-    auto_restart: true
-
-  - name: location-store
-    type: systemd
-    unit: location-store
-    auto_restart: true
-
-  - name: message-store
-    type: systemd
-    unit: message-store
-    auto_restart: true
-
-  - name: activity-store
-    type: systemd
-    unit: activity-store
-    auto_restart: true
-
-  - name: calendar-store
-    type: systemd
-    unit: calendar-store
-    auto_restart: true
-
-  - name: time-ledger-store
-    type: systemd
-    unit: time-ledger-store
-    auto_restart: true
-
-  - name: reference-store
-    type: systemd
-    unit: reference-store
-    auto_restart: true
-
-  - name: possession-store
-    type: systemd
-    unit: possession-store
     auto_restart: true
 
   - name: discord-signup-store
@@ -357,46 +212,10 @@ services:
     command: ["/home/kayushkincom/bin/fmr-instance-probe", "https://raid.kayushkin.com/"]
     expect_output: "HelloRefused"
 
-  - name: multichat-server
-    type: systemd
-    unit: multichat-server
-    auto_restart: true
-
-  - name: scheduler
-    type: systemd
-    unit: scheduler
-    auto_restart: true
-
-
-  - name: llm-bridge-adapter
-    type: systemd
-    unit: llm-bridge-adapter
-    auto_restart: true
-
-  - name: log-store
-    type: systemd
-    unit: log-store
-    auto_restart: true
-
   # Core agent / tools (user units)
-  - name: noteboard
-    type: systemd
-    unit: noteboard
-    auto_restart: true
-
   - name: auth-store
     type: systemd
     unit: auth-store
-    auto_restart: true
-
-  - name: mailstack
-    type: systemd
-    unit: mailstack
-    auto_restart: true
-
-  - name: usage-store
-    type: systemd
-    unit: usage-store
     auto_restart: true
 
   # Services without systemd units — checked by HTTP health endpoint
