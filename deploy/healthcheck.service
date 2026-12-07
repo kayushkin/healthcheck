@@ -5,7 +5,7 @@ After=network.target
 [Service]
 Type=simple
 ExecStart=%h/bin/healthcheck -config %h/repos/healthcheck/config.yaml
-Restart=on-failure
+Restart=always
 RestartSec=10
 Environment=HOME=%h
 # Host-local settings (HEALTHCHECK_POSTGRES_CHECKS_ENABLED, and where the
