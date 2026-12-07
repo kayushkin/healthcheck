@@ -64,6 +64,7 @@ discord_alerts:
     - earlyoom
     - postgres
     - disk-postgres
+    - orchestrator-inputs
 
 # Drives, batteries and reporting of every machine connected to the bridge at
 # llm_bridge_url, and of the machines on the servers it is connected to. Each
@@ -222,6 +223,14 @@ services:
   - name: marginalia
     type: http
     url: http://localhost:8192/health
+
+  # orchestratord's input board: 503 while any input it reads (the sweep, the
+  # bridge sessions, the chat briefs, the todos, ...) is failing or has gone
+  # unread past its stale time, so a sweep that stops working is not silent.
+  # The unit check above restarts the service; this one only alerts.
+  - name: orchestrator-inputs
+    type: http
+    url: http://localhost:8310/input-health
 
   # Codex agent: ephemeral `codex app-server` process spawned by
   # llm-bridge-codex. Probe the auth token + process freshness; recover by
