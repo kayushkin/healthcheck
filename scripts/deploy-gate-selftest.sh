@@ -23,7 +23,13 @@
 #   - with the host settings file naming the bridge, check, status and record
 #     reach repo-store at the bridge's /repos/ with its service token, a refused
 #     token or a missing token file is a refusal, and an empty environment
-#     variable puts repo-store back at REPO_STORE_URL.
+#     variable puts repo-store back at REPO_STORE_URL;
+#   - record writes the commit check passed in the same deploy run, not HEAD as
+#     record finds it: when HEAD moves between the two, the row names the
+#     checked commit and is flagged with both, whether deploy.sh calls the gate
+#     in a subshell, directly, or inside the unit detach starts; a deploy whose
+#     HEAD stays put is recorded clean; record with no check in its run writes
+#     HEAD, flagged; and two deploys of one repo at once each record their own.
 #
 # Usage: scripts/deploy-gate-selftest.sh     (exit 0 = all pinned)
 
@@ -229,6 +235,105 @@ if (cd "$work/repos/some-store" && HEALTHCHECK_STORES_BRIDGE_URL= "$gate" check)
 else fail "environment override: $(cat "$work/out") asked: $(cat "$work/store-bridge-asked")"; fi
 rm -f "$HOME/.config/healthcheck/settings.env"
 kill "$store_bridge_pid" 2>/dev/null || true
+
+# --- record writes the commit check passed, not HEAD as record finds it -------
+# Each deploy.sh here is wired with the very lines the real ones carry, and is
+# untracked, so the tree stays clean. "$HOME/bin/deploy-gate" is the copy the
+# install case above put in place from this gate. DEPLOY_MIDDLE stands for what
+# runs between check and record: the build, and llm-bridge-server's wait of up
+# to 20 minutes for sessions to go idle, during which a commit can land.
+make_repo deployed-store example.com/deployed-store
+deployed="$work/repos/deployed-store"
+cat >"$deployed/deploy.sh" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+( cd "$(dirname "$0")" && "$HOME/bin/deploy-gate" check )
+bash -c "${DEPLOY_MIDDLE:-true}"
+( cd "$(dirname "$0")" && "$HOME/bin/deploy-gate" record )
+SH
+cat >"$deployed/deploy-direct.sh" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+"$HOME/bin/deploy-gate" check
+bash -c "${DEPLOY_MIDDLE:-true}"
+"$HOME/bin/deploy-gate" record
+SH
+cat >"$deployed/record-only.sh" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+( cd "$(dirname "$0")" && "$HOME/bin/deploy-gate" record )
+SH
+# land_while_waiting <message> — a DEPLOY_MIDDLE that lands a commit on main.
+land_while_waiting() { echo "git -C '$deployed' commit -q --allow-empty -m '$1' && git -C '$deployed' push -q"; }
+# newest_row <field> — that field of deployed-store's newest ledger row, a list one item a line.
+newest_row() {
+  local id
+  id="$(curl -sf "$REPO_STORE_URL/by-path?path=$(python3 -c 'import sys,urllib.parse; print(urllib.parse.quote(sys.argv[1]))' "$deployed")" \
+    | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+  curl -sf "$REPO_STORE_URL/deployments?repo_id=$id&limit=1" | python3 -c '
+import json,sys
+value=json.load(sys.stdin)[0][sys.argv[1]]
+print("\n".join(value) if isinstance(value,list) else value)' "$1"
+}
+moved_reason="check passed in this deploy run; at record time HEAD had moved or the tree was not fit"
+
+checked="$(git -C "$deployed" rev-parse HEAD)"
+if DEPLOY_MIDDLE="$(land_while_waiting "landed while the deploy waited")" bash "$deployed/deploy.sh" >"$work/out" 2>&1; then
+  moved_to="$(git -C "$deployed" rev-parse HEAD)"
+  if [ "$moved_to" != "$checked" ] && [ "$(newest_row commit_sha)" = "$checked" ] && [ "$(newest_row on_default)" = True ] \
+     && newest_row refusals | grep -q "^HEAD moved from ${checked:0:9} to ${moved_to:0:9} between check and record" \
+     && [ "$(newest_row override_reason)" = "$moved_reason" ] \
+     && grep -q "recorded ${checked:0:9} in the deploy ledger" "$work/out" && grep -q "the row is flagged" "$work/out"; then
+    pass "HEAD moves between check and record: the row names the commit check passed, flagged with both commits"
+  else fail "HEAD moved under a deploy: $(cat "$work/out") row: $(newest_row commit_sha) / $(newest_row refusals)"; fi
+else fail "a deploy whose HEAD moved under it failed: $(cat "$work/out")"; fi
+
+checked="$(git -C "$deployed" rev-parse HEAD)"
+if DEPLOY_MIDDLE="$(land_while_waiting "landed under a deploy that calls the gate directly")" bash "$deployed/deploy-direct.sh" >"$work/out" 2>&1 \
+   && [ "$(newest_row commit_sha)" = "$checked" ] \
+   && newest_row refusals | grep -q "^HEAD moved from ${checked:0:9} to $(git -C "$deployed" rev-parse --short=9 HEAD) between check and record"; then
+  pass "the same when deploy.sh calls check and record directly, not in a subshell"
+else fail "HEAD moved under a direct-call deploy: $(cat "$work/out") row: $(newest_row commit_sha) / $(newest_row refusals)"; fi
+
+checked="$(git -C "$deployed" rev-parse HEAD)"
+if bash "$deployed/deploy.sh" >"$work/out" 2>&1 && [ "$(newest_row commit_sha)" = "$checked" ] \
+   && [ -z "$(newest_row refusals)" ] && [ -z "$(newest_row override_reason)" ] && ! grep -q "flagged" "$work/out"; then
+  pass "a deploy whose HEAD stays put is recorded clean"
+else fail "deploy with HEAD staying put: $(cat "$work/out") row: $(newest_row commit_sha) / $(newest_row refusals)"; fi
+
+if bash "$deployed/record-only.sh" >"$work/out" 2>&1 && [ "$(newest_row commit_sha)" = "$checked" ] \
+   && newest_row refusals | grep -q "^no check in this deploy run noted a commit, so which commit was built is not known" \
+   && [ "$(newest_row override_reason)" = "recorded without a passing check in this deploy run" ]; then
+  pass "record with no check in its deploy run writes HEAD and flags the row"
+else fail "record without check: $(cat "$work/out") row: $(newest_row commit_sha) / $(newest_row refusals)"; fi
+
+# Deploy A checks and waits; meanwhile a commit lands and deploy B runs whole.
+# Each must record the commit its own check passed.
+a_checked="$(git -C "$deployed" rev-parse HEAD)"
+DEPLOY_MIDDLE="touch '$work/a-checked'; for _ in \$(seq 1 300); do [ -e '$work/a-may-record' ] && break; sleep 0.1; done" \
+  bash "$deployed/deploy.sh" >"$work/out-a" 2>&1 &
+deploy_a=$!
+for _ in $(seq 1 300); do [ -e "$work/a-checked" ] && break; sleep 0.1; done
+git -C "$deployed" commit -q --allow-empty -m "landed while deploy A waited"; git -C "$deployed" push -q
+b_checked="$(git -C "$deployed" rev-parse HEAD)"; b_row=""; b_refusals=""
+if bash "$deployed/deploy.sh" >"$work/out-b" 2>&1; then b_row="$(newest_row commit_sha)"; b_refusals="$(newest_row refusals)"; fi
+touch "$work/a-may-record"
+if wait "$deploy_a"; then a_status=0; else a_status=$?; fi
+if [ "$b_row" = "$b_checked" ] && [ -z "$b_refusals" ] && [ "$a_status" -eq 0 ] && [ "$(newest_row commit_sha)" = "$a_checked" ] \
+   && newest_row refusals | grep -q "^HEAD moved from ${a_checked:0:9} to ${b_checked:0:9}"; then
+  pass "two deploys of one repo at once each record the commit their own check passed"
+else fail "two deploys at once: A ($a_status): $(cat "$work/out-a") B: $(cat "$work/out-b") B's row: $b_row / $b_refusals A's row: $(newest_row commit_sha) / $(newest_row refusals)"; fi
+
+# llm-bridge-server's deploy.sh runs itself again inside the unit detach starts,
+# under run-detached, and checks, builds, waits and records there.
+checked="$(git -C "$deployed" rev-parse HEAD)"
+if (cd "$deployed" && DEPLOY_DETACHED=1 DEPLOY_MIDDLE="$(land_while_waiting "landed while the detached deploy waited")" \
+      "$gate" run-detached bash "$deployed/deploy.sh") >"$work/out" 2>&1 \
+   && [ "$(newest_row commit_sha)" = "$checked" ] \
+   && newest_row refusals | grep -q "^HEAD moved from ${checked:0:9} to $(git -C "$deployed" rev-parse --short=9 HEAD) between check and record"; then
+  pass "inside the unit detach starts, record still names the commit check passed when HEAD moves"
+else fail "detached deploy with HEAD moving: $(cat "$work/out") row: $(newest_row commit_sha) / $(newest_row refusals)"; fi
 
 # --- the report to the session that started a detached deploy -----------------
 # A stand-in bridge answers /health and records each /sessions/<id>/send body.

@@ -4,9 +4,12 @@
 # record it writes after it ships. Installed as ~/bin/deploy-gate.
 #
 #   deploy-gate check     run first, from the repo. Exits 1 and names every
-#                         reason when the tree is not fit to deploy from.
+#                         reason when the tree is not fit to deploy from. When
+#                         it lets the deploy go ahead, it notes the commit it
+#                         checked, for record.
 #   deploy-gate record    run last, after the service is up. Appends the deploy
-#                         to repo-store's ledger.
+#                         to repo-store's ledger: the commit check passed in
+#                         this deploy run, not HEAD as record finds it.
 #   deploy-gate status    print what check would say, exit 0 either way.
 #   deploy-gate register  register this tree, and every sibling tree its Go build
 #                         reads, with repo-store, as the main clone of its repo.
@@ -86,6 +89,30 @@
 # The default branch is resolved exactly as repo-deploy-audit.sh resolves it, so
 # the gate and the audit can never disagree about what "main" is.
 #
+# WHICH COMMIT RECORD WRITES
+#
+# A deploy builds the commit its tree is at just after check, and record runs
+# when the service is back up, which can be many minutes later:
+# llm-bridge-server's deploy waits up to 20 minutes for sessions to go idle
+# after it builds. Record used to write HEAD as it found it, so a commit that
+# landed during the wait went into the ledger as live. On 2026-12-07 the ledger
+# said llm-bridge-server@61c7159d was live while the binary ran 99cac59e.
+#
+# So check, when it lets a deploy go ahead, writes the commit it checked to a
+# note under ~/.cache/deploy-gate/checks, named for the tree and for the deploy
+# script's process: the gate's parent, or the nearest ancestor above it that
+# is not a subshell, a subshell being a process with the same command line as
+# its parent. Every deploy.sh calls check and record from that one process,
+# whether directly, in a ( cd … && … ) subshell, inside an if or a loop, or in
+# the unit that detach starts. So record finds the note with no deploy.sh
+# passing anything, and two deploys of one repo at once each find their own.
+#
+# Record writes the noted commit. When HEAD has moved since check, it flags the
+# row with a refusal naming both commits, as it flags a tree that went unfit.
+# When no check in this deploy run noted a commit (record ran alone, or the
+# check ran under an older gate), record writes HEAD and flags the row as not
+# knowing which commit was built.
+#
 # WHY DETACH REPORTS BACK
 #
 # An agent that deploys llm-bridge-server runs inside llm-bridge.service, so the
@@ -108,6 +135,8 @@ set -euo pipefail
 
 REPO_STORE_URL="${REPO_STORE_URL:-http://localhost:8306}"
 mode="${1:-}"
+# The process that called the gate: the deploy script, or a subshell of it.
+gate_parent_pid="$PPID"
 
 die() { echo "deploy-gate: $*" >&2; exit 2; }
 
@@ -310,6 +339,42 @@ sibling_trees() {
     echo "$sibling_top"
   done < <(printf '%s\n' "$dirs" | sort -u) | sort -u
 }
+
+# --- the commit check passed, kept for record ---------------------------------
+
+check_notes_dir="$HOME/.cache/deploy-gate/checks"
+
+# deploy_run_id — names the deploy run that called the gate: the deploy script's
+# process, which is the gate's parent or, when the gate was called from a
+# subshell, the nearest ancestor whose parent has a different command line.
+# Prints "<boot id>-<pid>-<start time>", which no other process shares, even
+# once the pid is reused. Fails when /proc cannot be read.
+deploy_run_id() {
+  python3 - "$gate_parent_pid" <<'PY'
+import sys
+def parent_and_start_time(pid):
+    with open(f"/proc/{pid}/stat") as f:
+        stat = f.read()
+    fields = stat[stat.rindex(")") + 2:].split()  # the name in () may hold spaces
+    return int(fields[1]), fields[19]
+def command_line(pid):
+    with open(f"/proc/{pid}/cmdline", "rb") as f:
+        return f.read()
+pid = int(sys.argv[1])
+while True:
+    parent, _ = parent_and_start_time(pid)
+    if parent <= 1 or command_line(parent) != command_line(pid):
+        break
+    pid = parent
+with open("/proc/sys/kernel/random/boot_id") as f:
+    boot_id = f.read().strip()
+print(f"{boot_id}-{pid}-{parent_and_start_time(pid)[1]}")
+PY
+}
+
+# check_note_of <deploy run id> — the file where check keeps the commit it
+# passed, for that deploy run and this tree.
+check_note_of() { printf '%s/%s-%s' "$check_notes_dir" "$1" "$(printf '%s' "$top" | sha256sum | cut -c1-16)"; }
 
 # --- detached deploys, and the report back ------------------------------------
 
@@ -547,21 +612,21 @@ if $repo_store_up; then
 fi
 repo_id=""; [ -n "$repo_json" ] && repo_id="$(printf '%s' "$repo_json" | json_field id)"
 
-on_default=false
+# trunk is the ref a deployed commit must be on for the ledger's on_default:
+# origin/<default>, or the local default branch when there is no origin.
+trunk=""
 if [ -n "$default" ] && git -C "$top" remote get-url origin >/dev/null 2>&1; then
   git -C "$top" fetch --quiet origin "$default" 2>/dev/null || refusals+=("could not fetch origin/$default, so nothing here can be checked against it")
   if git -C "$top" rev-parse --verify --quiet "origin/$default" >/dev/null; then
-    if git -C "$top" merge-base --is-ancestor "$head_sha" "origin/$default"; then
-      on_default=true
-    else
-      refusals+=("HEAD ${head_sha:0:9} is not on origin/$default: it is unpushed or a side-branch commit — merge it and push first")
-    fi
+    trunk="origin/$default"
+    git -C "$top" merge-base --is-ancestor "$head_sha" "$trunk" \
+      || refusals+=("HEAD ${head_sha:0:9} is not on origin/$default: it is unpushed or a side-branch commit — merge it and push first")
     behind="$(git -C "$top" rev-list --count "HEAD..origin/$default")"
     [ "$behind" -gt 0 ] && refusals+=("this tree is $behind commit(s) behind origin/$default: deploying it rolls merged work back — pull first")
   fi
 elif [ -n "$default" ]; then
   # No origin at all: the local default branch is the only trunk there is.
-  git -C "$top" merge-base --is-ancestor "$head_sha" "$default" && on_default=true
+  trunk="$default"
 fi
 
 # Sibling trees a Go build reads must each be a clean main clone, registered.
@@ -611,14 +676,22 @@ case "$mode" in
 
   check)
     report
-    [ "${#refusals[@]}" -eq 0 ] && exit 0
-    if [ -n "${DEPLOY_GATE_OVERRIDE+x}" ]; then
+    if [ "${#refusals[@]}" -gt 0 ]; then
+      if [ -z "${DEPLOY_GATE_OVERRIDE+x}" ]; then
+        echo "deploy-gate: refusing. Land the work (merge to $default, push), deploy from the main clone, or set DEPLOY_GATE_OVERRIDE=\"why\" — which is recorded." >&2
+        exit 1
+      fi
       [ -n "${DEPLOY_GATE_OVERRIDE// /}" ] || die "DEPLOY_GATE_OVERRIDE is set but empty: an override needs its reason"
       echo "deploy-gate: OVERRIDDEN — \"$DEPLOY_GATE_OVERRIDE\". The ledger will keep these refusals and this reason." >&2
-      exit 0
     fi
-    echo "deploy-gate: refusing. Land the work (merge to $default, push), deploy from the main clone, or set DEPLOY_GATE_OVERRIDE=\"why\" — which is recorded." >&2
-    exit 1
+    # The deploy goes ahead from here: note the commit checked, for record.
+    run_id="$(deploy_run_id)" || die "could not work out which deploy run called check, so record could not find the commit checked; the deploy was stopped before it began"
+    mkdir -p "$check_notes_dir"
+    # A note lives for one deploy; one a day old is from a deploy that never reached record.
+    find "$check_notes_dir" -maxdepth 1 -type f -mmin +1440 -delete
+    printf 'tree=%s\ncommit=%s\n' "$top" "$head_sha" >"$(check_note_of "$run_id")" \
+      || die "could not write the note of the commit checked to $check_notes_dir; the deploy was stopped before it began"
+    exit 0
     ;;
 
   record)
@@ -627,12 +700,35 @@ case "$mode" in
       repo_json="$(repo_store POST /repos "$(python3 -c 'import json,sys,os; print(json.dumps({"name":os.path.basename(sys.argv[1]),"path":sys.argv[1]}))' "$top")")" || die "could not register $top with repo-store at $REPO_STORE_BASE; the deploy happened and is NOT recorded"
       repo_id="$(printf '%s' "$repo_json" | json_field id)"
     fi
-    if [ "${#refusals[@]}" -gt 0 ] && [ -z "${DEPLOY_GATE_OVERRIDE:-}" ]; then
-      # check passed and the tree changed under the deploy, or record was called
-      # without check. Either way say so rather than drop the row.
-      export DEPLOY_GATE_OVERRIDE="recorded without a passing check: the tree was not fit at record time"
+    # The commit this deploy built is the one check passed in this deploy run,
+    # not HEAD now (WHICH COMMIT RECORD WRITES, above). A run_id that cannot be
+    # worked out leaves checked_sha empty, and the row says so below.
+    checked_sha=""
+    note=""
+    if run_id="$(deploy_run_id)"; then
+      note="$(check_note_of "$run_id")"
+      if [ -f "$note" ]; then checked_sha="$(sed -n 's/^commit=//p' "$note")"; fi
     fi
-    payload="$(python3 - "$head_sha" "$branch" "$default" "$top" "$on_default" "$dirty" "${DEPLOY_GATE_OVERRIDE:-}" "${CLAUDE_CODE_SESSION_ID:-}" "${AI_AGENT:-}" "${USER:-}" "${refusals[@]+"${refusals[@]}"}" <<'PY'
+    if [ -n "$checked_sha" ]; then
+      deployed_sha="$checked_sha"
+      [ "$checked_sha" = "$head_sha" ] \
+        || refusals+=("HEAD moved from ${checked_sha:0:9} to ${head_sha:0:9} between check and record: this row records ${checked_sha:0:9}, which check passed; if HEAD moved before the build ran, the build read a later commit")
+    else
+      deployed_sha="$head_sha"
+      refusals+=("no check in this deploy run noted a commit, so which commit was built is not known: this row records ${head_sha:0:9}, HEAD at record time")
+    fi
+    on_default=false
+    if [ -n "$trunk" ] && git -C "$top" merge-base --is-ancestor "$deployed_sha" "$trunk"; then on_default=true; fi
+    if [ "${#refusals[@]}" -gt 0 ] && [ -z "${DEPLOY_GATE_OVERRIDE:-}" ]; then
+      # Nobody overrode anything, so say why the row carries refusals rather
+      # than drop it.
+      if [ -n "$checked_sha" ]; then
+        export DEPLOY_GATE_OVERRIDE="check passed in this deploy run; at record time HEAD had moved or the tree was not fit"
+      else
+        export DEPLOY_GATE_OVERRIDE="recorded without a passing check in this deploy run"
+      fi
+    fi
+    payload="$(python3 - "$deployed_sha" "$branch" "$default" "$top" "$on_default" "$dirty" "${DEPLOY_GATE_OVERRIDE:-}" "${CLAUDE_CODE_SESSION_ID:-}" "${AI_AGENT:-}" "${USER:-}" "${refusals[@]+"${refusals[@]}"}" <<'PY'
 import json,sys
 sha,branch,default,top,on_default,dirty,override,session,agent,user,*refusals=sys.argv[1:]
 who=" ".join(x for x in (agent, ("session "+session) if session else "", ("user "+user) if not session and user else "") if x)
@@ -642,7 +738,12 @@ print(json.dumps({"commit_sha":sha,"branch":branch,"default_branch":default,"sou
 PY
 )"
     repo_store POST "/repos/$repo_id/deployments" "$payload" >/dev/null || die "repo-store at $REPO_STORE_BASE refused or did not answer; the deploy happened and is NOT recorded. Payload: $payload"
-    echo "deploy-gate: recorded ${head_sha:0:9} in the deploy ledger (repo $repo_id)"
+    if [ -n "$checked_sha" ]; then rm -f "$note"; fi
+    echo "deploy-gate: recorded ${deployed_sha:0:9} in the deploy ledger (repo $repo_id)"
+    if [ "${#refusals[@]}" -gt 0 ]; then
+      echo "deploy-gate: the row is flagged (\"$DEPLOY_GATE_OVERRIDE\") — ${#refusals[@]} reason(s):" >&2
+      for r in "${refusals[@]}"; do echo "  - $r" >&2; done
+    fi
     ;;
 
   *)
