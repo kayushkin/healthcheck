@@ -120,6 +120,7 @@ services:
 machine_health: {}
 discord_alerts:
   checks: [memory, bridge-unit, machine stats from this server]
+  posted_outages_file: posted-outages.json
 `
 
 // setDiscordEnvironment sets both Discord variables for one test.
@@ -183,6 +184,28 @@ func TestDiscordAlertsMustNameRealChecks(t *testing.T) {
 	_, err := LoadConfig(writeConfig(t, strings.Replace(configWithDiscordAlerts, "bridge-unit, machine", "bridge-unti, machine", 1)))
 	if err == nil || !strings.Contains(err.Error(), "bridge-unti") {
 		t.Errorf("a misspelled check name must fail at load, got %v", err)
+	}
+}
+
+func TestDiscordAlertsNeedAPostedOutagesFile(t *testing.T) {
+	setDiscordEnvironment(t, "", "")
+	_, err := LoadConfig(writeConfig(t, strings.Replace(configWithDiscordAlerts, "  posted_outages_file: posted-outages.json\n", "", 1)))
+	if err == nil || !strings.Contains(err.Error(), "posted_outages_file") {
+		t.Errorf("discord_alerts without posted_outages_file must fail at load, got %v", err)
+	}
+}
+
+func TestPostedOutagesFileExpandsALeadingHomeDirectory(t *testing.T) {
+	setDiscordEnvironment(t, "", "")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	cfg, err := LoadConfig(writeConfig(t, strings.Replace(configWithDiscordAlerts,
+		"posted_outages_file: posted-outages.json", "posted_outages_file: ~/state/posted-outages.json", 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(home, "state", "posted-outages.json"); cfg.DiscordAlerts.PostedOutagesFile != want {
+		t.Errorf("want %s, got %s", want, cfg.DiscordAlerts.PostedOutagesFile)
 	}
 }
 

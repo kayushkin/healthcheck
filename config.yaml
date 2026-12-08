@@ -14,6 +14,15 @@ resources:
     threshold: 90
     cc_agent: true
 
+  # The same disk at 95%: the line Discord hears about. disk-root above sends
+  # a cleanup agent at 90%; this one going down means the cleanup is not
+  # keeping up. At 95% the disk has about 16GB left, about one night of Go
+  # build cache, and a full disk crashes Postgres.
+  - name: disk-root-nearly-full
+    type: disk
+    path: "/"
+    threshold: 95
+
   - name: memory
     type: memory
     threshold: 90
@@ -53,17 +62,22 @@ deep_health:
 # Posted as a Discord bot to the channel in HEALTHCHECK_DISCORD_CHANNEL_ID, with
 # the token in HEALTHCHECK_DISCORD_BOT_TOKEN, both from a host-local drop-in.
 # Without them nothing posts.
+#
+# Only what needs a person: a nearly full disk, memory too short for earlyoom
+# to fix (it kills at 12% free, and memory reads 90% at 10% free), and a
+# service down for minutes. Not posted: swap and cpu-sustained, which measure
+# load (swap sits full here while half the memory is free); disk-root, which
+# its cleanup agent handles; disk-postgres, the same disk as
+# disk-root-nearly-full while the cluster lives on /; and "machine stats from
+# this server", which fails only when llm-bridge or postgres does.
 discord_alerts:
+  posted_outages_file: "~/.local/state/healthcheck/discord-posted-outages.json"
   checks:
+    - disk-root-nearly-full
     - memory
-    - swap
-    - cpu-sustained
-    - disk-root
     - llm-bridge
-    - machine stats from this server
     - earlyoom
     - postgres
-    - disk-postgres
     - orchestrator-inputs
 
 # Drives, batteries and reporting of every machine connected to the bridge at

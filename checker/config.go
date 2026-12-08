@@ -3,6 +3,8 @@ package checker
 import (
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/kayushkin/healthcheck/internal/discordbot"
@@ -85,6 +87,10 @@ type DiscordAlertsConfig struct {
 	// Checks are service or resource names from this file, or the
 	// "machine stats from this server" resource.
 	Checks []string `yaml:"checks"`
+	// PostedOutagesFile keeps which outages were posted, so a restart of
+	// healthcheck does not post them again. Required; a leading ~/ is the
+	// home directory, so config.yaml need not name it.
+	PostedOutagesFile string `yaml:"posted_outages_file"`
 }
 
 // llmBridgeServiceTokenEnvironmentVariable is the variable llm-bridge-server
@@ -369,6 +375,14 @@ func (cfg *Config) validateDiscordAlerts() error {
 	if len(cfg.DiscordAlerts.Checks) == 0 {
 		return fmt.Errorf("discord_alerts.checks is empty")
 	}
+	if cfg.DiscordAlerts.PostedOutagesFile == "" {
+		return fmt.Errorf("discord_alerts.posted_outages_file is not set: it keeps which outages were posted, so a restart does not post them again")
+	}
+	postedOutagesFile, err := expandLeadingHomeDirectory(cfg.DiscordAlerts.PostedOutagesFile)
+	if err != nil {
+		return fmt.Errorf("discord_alerts.posted_outages_file: %w", err)
+	}
+	cfg.DiscordAlerts.PostedOutagesFile = postedOutagesFile
 	for _, name := range cfg.DiscordAlerts.Checks {
 		if name == LocalMachineStatsSourceName {
 			if cfg.MachineHealth == nil {
@@ -381,4 +395,17 @@ func (cfg *Config) validateDiscordAlerts() error {
 		}
 	}
 	return nil
+}
+
+// expandLeadingHomeDirectory replaces a leading ~/ with the home directory.
+func expandLeadingHomeDirectory(path string) (string, error) {
+	rest, found := strings.CutPrefix(path, "~/")
+	if !found {
+		return path, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("expand ~/ in %s: %w", path, err)
+	}
+	return filepath.Join(home, rest), nil
 }

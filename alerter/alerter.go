@@ -31,9 +31,15 @@ type Alerter struct {
 // EnableDiscord makes status changes of the listed checks also post to the
 // Discord channel through bot: one post when a check goes down, at most
 // every 30 minutes per check, and one when it recovers. hostLabel names this
-// host in each post; describe says why a check is down.
-func (a *Alerter) EnableDiscord(bot *discordbot.Bot, checks []string, hostLabel string, describe func(name string) string) {
-	a.discord = newDiscordNotifier(bot, checks, hostLabel, describe)
+// host in each post; describe says why a check is down. postedOutagesFile
+// keeps which outages were posted, so a restart does not post them again.
+func (a *Alerter) EnableDiscord(bot *discordbot.Bot, checks []string, hostLabel string, describe func(name string) string, postedOutagesFile string) error {
+	notifier, err := newDiscordNotifier(bot, checks, hostLabel, describe, postedOutagesFile)
+	if err != nil {
+		return err
+	}
+	a.discord = notifier
+	return nil
 }
 
 type HealthEvent struct {

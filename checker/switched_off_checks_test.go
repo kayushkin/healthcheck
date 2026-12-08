@@ -25,6 +25,7 @@ services:
     enabled_by_environment_variable: HEALTHCHECK_TEST_POSTGRES_CHECKS
 discord_alerts:
   checks: [memory, postgres, disk-postgres]
+  posted_outages_file: posted-outages.json
 `
 
 func names(cfg *Config) string {

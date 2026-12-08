@@ -45,7 +45,9 @@ func main() {
 		if err != nil {
 			log.Fatalf("Failed to set up Discord alerts: %v", err)
 		}
-		a.EnableDiscord(bot, cfg.DiscordAlerts.Checks, hostLabel, c.DescribeCheck)
+		if err := a.EnableDiscord(bot, cfg.DiscordAlerts.Checks, hostLabel, c.DescribeCheck, cfg.DiscordAlerts.PostedOutagesFile); err != nil {
+			log.Fatalf("Failed to set up Discord alerts: %v", err)
+		}
 		log.Printf("Discord alerts on: %d checks post as a bot to channel %s", len(cfg.DiscordAlerts.Checks), bot.ChannelID())
 	case cfg.DiscordAlerts != nil:
 		log.Printf("Discord alerts off: HEALTHCHECK_DISCORD_BOT_TOKEN and HEALTHCHECK_DISCORD_CHANNEL_ID are not set")
