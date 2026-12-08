@@ -71,8 +71,9 @@ deep_health:
 # service down for minutes. Not posted: swap and cpu-sustained, which measure
 # load (swap sits full here while half the memory is free); disk-root, which
 # its cleanup agent handles; disk-postgres, the same disk as
-# disk-root-nearly-full while the cluster lives on /; and "machine stats from
-# this server", which fails only when llm-bridge or postgres does.
+# disk-root-nearly-full while the cluster lives on /; "machine stats from
+# this server", which fails only when llm-bridge or postgres does; and
+# orchestrator-inputs, a failing input of orchestratord's, not an outage.
 discord_alerts:
   posted_outages_file: "~/.local/state/healthcheck/discord-posted-outages.json"
   checks:
@@ -81,7 +82,6 @@ discord_alerts:
     - llm-bridge
     - earlyoom
     - postgres
-    - orchestrator-inputs
 
 # Drives, batteries and reporting of every machine connected to the bridge at
 # llm_bridge_url, and of the machines on the servers it is connected to. Each
@@ -244,7 +244,9 @@ services:
   # orchestratord's input board: 503 while any input it reads (the sweep, the
   # bridge sessions, the chat briefs, the todos, ...) is failing or has gone
   # unread past its stale time, so a sweep that stops working is not silent.
-  # The unit check above restarts the service; this one only alerts.
+  # The unit check above restarts the service; this one only reports, on the
+  # status page and in the alerts log. Not on Discord: the operator asked for
+  # outages only there, and a failing input is not one.
   - name: orchestrator-inputs
     type: http
     url: http://localhost:8310/input-health
