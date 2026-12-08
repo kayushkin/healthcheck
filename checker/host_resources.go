@@ -94,6 +94,9 @@ func validateResourceConfig(checkInterval time.Duration, res *ResourceConfig) er
 	if res.Threshold <= 0 || res.Threshold > 100 {
 		return fmt.Errorf("resource %s: threshold %v is not above 0 and at most 100", res.Name, res.Threshold)
 	}
+	if res.RecoverBelow != 0 && (res.RecoverBelow < 0 || res.RecoverBelow >= res.Threshold) {
+		return fmt.Errorf("resource %s: recover_below %v is not above 0 and under the threshold %v", res.Name, res.RecoverBelow, res.Threshold)
+	}
 	return nil
 }
 

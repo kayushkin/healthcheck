@@ -193,6 +193,11 @@ type ResourceConfig struct {
 	CCAgent   bool    `yaml:"cc_agent"`  // spawn CC agent on alert; disk and memory only
 	// Window is how long sustained_cpu_busy measures the busy share over.
 	Window time.Duration `yaml:"window,omitempty"`
+	// RecoverBelow, when set, is the usage a resource must fall under to
+	// count as recovered. A reading between it and Threshold leaves the
+	// status as it was, so a resource that wobbles around its threshold is
+	// one outage, not one per crossing.
+	RecoverBelow float64 `yaml:"recover_below,omitempty"`
 	// EnabledByEnvironmentVariable works as ServiceConfig's does.
 	EnabledByEnvironmentVariable string `yaml:"enabled_by_environment_variable,omitempty"`
 }

@@ -17,11 +17,14 @@ resources:
   # The same disk at 95%: the line Discord hears about. disk-root above sends
   # a cleanup agent at 90%; this one going down means the cleanup is not
   # keeping up. At 95% the disk has about 16GB left, about one night of Go
-  # build cache, and a full disk crashes Postgres.
+  # build cache, and a full disk crashes Postgres. It recovers only under 90%:
+  # the disk sits near 95% for days, and recovering at 95% would make each
+  # crossing a new outage and two more posts.
   - name: disk-root-nearly-full
     type: disk
     path: "/"
     threshold: 95
+    recover_below: 90
 
   - name: memory
     type: memory

@@ -206,6 +206,18 @@ func (c *Checker) recordResourceReading(states map[string]*ResourceState, key st
 			} else {
 				state.Status = StatusDegraded
 			}
+		} else if res.RecoverBelow > 0 && reading.usagePercent >= res.RecoverBelow {
+			// Under the threshold but not under recover_below: the status
+			// stays as it was. A disk wobbling around its threshold is then
+			// one outage, not one per crossing, and a check just started
+			// stays unknown, since it cannot tell whether the resource had
+			// already gone down. Not healthy, so the recovery clock waits.
+			state.ThresholdBreached = false
+			state.UnderThresholdSince = time.Time{}
+			if state.Status != StatusUp {
+				state.LastError = fmt.Sprintf("usage %.1f%% is under the threshold %.1f%% but not under %.1f%%, where it counts as recovered",
+					reading.usagePercent, res.Threshold, res.RecoverBelow)
+			}
 		} else {
 			state.ConsecutiveFails = 0
 			state.ThresholdBreached = false
