@@ -24,12 +24,11 @@
 #     reach repo-store at the bridge's /repos/ with its service token, a refused
 #     token or a missing token file is a refusal, and an empty environment
 #     variable puts repo-store back at REPO_STORE_URL;
-#   - record writes the commit check passed in the same deploy run, not HEAD as
-#     record finds it: when HEAD moves between the two, the row names the
-#     checked commit and is flagged with both, whether deploy.sh calls the gate
-#     in a subshell, directly, or inside the unit detach starts; a deploy whose
-#     HEAD stays put is recorded clean; record with no check in its run writes
-#     HEAD, flagged; and two deploys of one repo at once each record their own.
+#   - record writes a built artifact revision that deploy.sh passes through
+#     DEPLOY_GATE_BUILT_REVISION. It remains clean when HEAD moves after that
+#     artifact was built, flags a missing or different artifact revision, and
+#     never falls back to HEAD when neither a check nor an artifact identifies
+#     what was deployed.
 #
 # Usage: scripts/deploy-gate-selftest.sh     (exit 0 = all pinned)
 
@@ -249,7 +248,13 @@ cat >"$deployed/deploy.sh" <<'SH'
 set -euo pipefail
 ( cd "$(dirname "$0")" && "$HOME/bin/deploy-gate" check )
 bash -c "${DEPLOY_MIDDLE:-true}"
-( cd "$(dirname "$0")" && "$HOME/bin/deploy-gate" record )
+if [ -n "${DEPLOY_BUILT_REVISION_FILE:-}" ]; then
+  ( cd "$(dirname "$0")" && DEPLOY_GATE_BUILT_REVISION="$(cat "$DEPLOY_BUILT_REVISION_FILE")" "$HOME/bin/deploy-gate" record )
+elif [ -n "${DEPLOY_BUILT_REVISION:-}" ]; then
+  ( cd "$(dirname "$0")" && DEPLOY_GATE_BUILT_REVISION="$DEPLOY_BUILT_REVISION" "$HOME/bin/deploy-gate" record )
+else
+  ( cd "$(dirname "$0")" && "$HOME/bin/deploy-gate" record )
+fi
 SH
 cat >"$deployed/deploy-direct.sh" <<'SH'
 #!/usr/bin/env bash
@@ -257,7 +262,13 @@ set -euo pipefail
 cd "$(dirname "$0")"
 "$HOME/bin/deploy-gate" check
 bash -c "${DEPLOY_MIDDLE:-true}"
-"$HOME/bin/deploy-gate" record
+if [ -n "${DEPLOY_BUILT_REVISION_FILE:-}" ]; then
+  DEPLOY_GATE_BUILT_REVISION="$(cat "$DEPLOY_BUILT_REVISION_FILE")" "$HOME/bin/deploy-gate" record
+elif [ -n "${DEPLOY_BUILT_REVISION:-}" ]; then
+  DEPLOY_GATE_BUILT_REVISION="$DEPLOY_BUILT_REVISION" "$HOME/bin/deploy-gate" record
+else
+  "$HOME/bin/deploy-gate" record
+fi
 SH
 cat >"$deployed/record-only.sh" <<'SH'
 #!/usr/bin/env bash
@@ -276,64 +287,93 @@ import json,sys
 value=json.load(sys.stdin)[0][sys.argv[1]]
 print("\n".join(value) if isinstance(value,list) else value)' "$1"
 }
-moved_reason="check passed in this deploy run; at record time HEAD had moved or the tree was not fit"
+artifact_provenance_reason="recorded with a source check, but artifact provenance or the current tree was not clean"
 
+# A revision measured from the completed artifact wins over a newer source
+# HEAD. The artifact still names the checked source, so this row is clean.
 checked="$(git -C "$deployed" rev-parse HEAD)"
-if DEPLOY_MIDDLE="$(land_while_waiting "landed while the deploy waited")" bash "$deployed/deploy.sh" >"$work/out" 2>&1; then
+if DEPLOY_BUILT_REVISION="$checked" DEPLOY_MIDDLE="$(land_while_waiting "landed after the binary was built")" bash "$deployed/deploy.sh" >"$work/out" 2>&1; then
   moved_to="$(git -C "$deployed" rev-parse HEAD)"
   if [ "$moved_to" != "$checked" ] && [ "$(newest_row commit_sha)" = "$checked" ] && [ "$(newest_row on_default)" = True ] \
-     && newest_row refusals | grep -q "^HEAD moved from ${checked:0:9} to ${moved_to:0:9} between check and record" \
-     && [ "$(newest_row override_reason)" = "$moved_reason" ] \
-     && grep -q "recorded ${checked:0:9} in the deploy ledger" "$work/out" && grep -q "the row is flagged" "$work/out"; then
-    pass "HEAD moves between check and record: the row names the commit check passed, flagged with both commits"
-  else fail "HEAD moved under a deploy: $(cat "$work/out") row: $(newest_row commit_sha) / $(newest_row refusals)"; fi
-else fail "a deploy whose HEAD moved under it failed: $(cat "$work/out")"; fi
+     && [ -z "$(newest_row refusals)" ] && [ -z "$(newest_row override_reason)" ] && ! grep -q "flagged" "$work/out"; then
+    pass "the measured artifact revision keeps a post-build HEAD move out of the ledger row"
+  else fail "post-build HEAD move: $(cat "$work/out") row: $(newest_row commit_sha) / $(newest_row refusals)"; fi
+else fail "a deploy with a measured artifact revision failed: $(cat "$work/out")"; fi
 
+# A source commit landing before the build produces a different artifact
+# revision. The ledger names that artifact and marks the mismatch.
 checked="$(git -C "$deployed" rev-parse HEAD)"
-if DEPLOY_MIDDLE="$(land_while_waiting "landed under a deploy that calls the gate directly")" bash "$deployed/deploy-direct.sh" >"$work/out" 2>&1 \
-   && [ "$(newest_row commit_sha)" = "$checked" ] \
-   && newest_row refusals | grep -q "^HEAD moved from ${checked:0:9} to $(git -C "$deployed" rev-parse --short=9 HEAD) between check and record"; then
-  pass "the same when deploy.sh calls check and record directly, not in a subshell"
-else fail "HEAD moved under a direct-call deploy: $(cat "$work/out") row: $(newest_row commit_sha) / $(newest_row refusals)"; fi
+built_revision_file="$work/built-revision"
+if DEPLOY_BUILT_REVISION_FILE="$built_revision_file" \
+   DEPLOY_MIDDLE="$(land_while_waiting "landed before the binary was built"); git -C '$deployed' rev-parse HEAD > '$built_revision_file'" \
+   bash "$deployed/deploy.sh" >"$work/out" 2>&1; then
+  built_revision="$(cat "$built_revision_file")"
+  if [ "$built_revision" != "$checked" ] && [ "$(newest_row commit_sha)" = "$built_revision" ] \
+     && newest_row refusals | grep -q "^built artifact reports ${built_revision:0:9}, but check passed ${checked:0:9}" \
+     && [ "$(newest_row override_reason)" = "$artifact_provenance_reason" ]; then
+    pass "a different measured artifact revision is recorded and flagged against the checked source"
+  else fail "artifact/check mismatch: $(cat "$work/out") row: $(newest_row commit_sha) / $(newest_row refusals)"; fi
+else fail "a deploy with a mismatched artifact revision failed: $(cat "$work/out")"; fi
 
+# Old deploy scripts still record their checked source, but never quietly
+# present it as a revision measured from the built artifact.
 checked="$(git -C "$deployed" rev-parse HEAD)"
 if bash "$deployed/deploy.sh" >"$work/out" 2>&1 && [ "$(newest_row commit_sha)" = "$checked" ] \
-   && [ -z "$(newest_row refusals)" ] && [ -z "$(newest_row override_reason)" ] && ! grep -q "flagged" "$work/out"; then
-  pass "a deploy whose HEAD stays put is recorded clean"
-else fail "deploy with HEAD staying put: $(cat "$work/out") row: $(newest_row commit_sha) / $(newest_row refusals)"; fi
+   && newest_row refusals | grep -q "^built artifact's vcs.revision was not passed as DEPLOY_GATE_BUILT_REVISION" \
+   && [ "$(newest_row override_reason)" = "$artifact_provenance_reason" ]; then
+  pass "a missing artifact revision is loud and falls back only to the checked source"
+else fail "missing artifact revision: $(cat "$work/out") row: $(newest_row commit_sha) / $(newest_row refusals)"; fi
 
-if bash "$deployed/record-only.sh" >"$work/out" 2>&1 && [ "$(newest_row commit_sha)" = "$checked" ] \
-   && newest_row refusals | grep -q "^no check in this deploy run noted a commit, so which commit was built is not known" \
-   && [ "$(newest_row override_reason)" = "recorded without a passing check in this deploy run" ]; then
-  pass "record with no check in its deploy run writes HEAD and flags the row"
-else fail "record without check: $(cat "$work/out") row: $(newest_row commit_sha) / $(newest_row refusals)"; fi
+checked="$(git -C "$deployed" rev-parse HEAD)"
+if DEPLOY_BUILT_REVISION=not-a-commit bash "$deployed/deploy.sh" >"$work/out" 2>&1 \
+   && [ "$(newest_row commit_sha)" = "$checked" ] \
+   && newest_row refusals | grep -q "^built artifact revision 'not-a-commit' is not a full"; then
+  pass "a malformed artifact revision is loud and never becomes the ledger commit"
+else fail "malformed artifact revision: $(cat "$work/out") row: $(newest_row commit_sha) / $(newest_row refusals)"; fi
+
+checked="$(git -C "$deployed" rev-parse HEAD)"
+if DEPLOY_BUILT_REVISION="$checked" DEPLOY_MIDDLE="$(land_while_waiting "landed after a direct-call build")" bash "$deployed/deploy-direct.sh" >"$work/out" 2>&1 \
+   && [ "$(newest_row commit_sha)" = "$checked" ] && [ -z "$(newest_row refusals)" ]; then
+  pass "the artifact handoff also works when deploy.sh calls the gate directly"
+else fail "direct-call artifact handoff: $(cat "$work/out") row: $(newest_row commit_sha) / $(newest_row refusals)"; fi
+
+checked="$(git -C "$deployed" rev-parse HEAD)"
+if DEPLOY_BUILT_REVISION="$checked" bash "$deployed/deploy.sh" >"$work/out" 2>&1 && [ "$(newest_row commit_sha)" = "$checked" ] \
+   && [ -z "$(newest_row refusals)" ] && [ -z "$(newest_row override_reason)" ] && ! grep -q "flagged" "$work/out"; then
+  pass "a matching measured artifact revision is recorded clean"
+else fail "matching artifact revision: $(cat "$work/out") row: $(newest_row commit_sha) / $(newest_row refusals)"; fi
+
+if bash "$deployed/record-only.sh" >"$work/out" 2>&1; then
+  fail "record without a check or artifact revision was allowed"
+elif grep -q "record needs DEPLOY_GATE_BUILT_REVISION" "$work/out"; then
+  pass "record with neither a check nor an artifact revision refuses rather than deriving HEAD"
+else fail "record without provenance: $(cat "$work/out")"; fi
 
 # Deploy A checks and waits; meanwhile a commit lands and deploy B runs whole.
-# Each must record the commit its own check passed.
+# Each passes the revision of the artifact it built, so both rows are clean.
 a_checked="$(git -C "$deployed" rev-parse HEAD)"
-DEPLOY_MIDDLE="touch '$work/a-checked'; for _ in \$(seq 1 300); do [ -e '$work/a-may-record' ] && break; sleep 0.1; done" \
+DEPLOY_BUILT_REVISION="$a_checked" DEPLOY_MIDDLE="touch '$work/a-checked'; for _ in \$(seq 1 300); do [ -e '$work/a-may-record' ] && break; sleep 0.1; done" \
   bash "$deployed/deploy.sh" >"$work/out-a" 2>&1 &
 deploy_a=$!
 for _ in $(seq 1 300); do [ -e "$work/a-checked" ] && break; sleep 0.1; done
 git -C "$deployed" commit -q --allow-empty -m "landed while deploy A waited"; git -C "$deployed" push -q
 b_checked="$(git -C "$deployed" rev-parse HEAD)"; b_row=""; b_refusals=""
-if bash "$deployed/deploy.sh" >"$work/out-b" 2>&1; then b_row="$(newest_row commit_sha)"; b_refusals="$(newest_row refusals)"; fi
+if DEPLOY_BUILT_REVISION="$b_checked" bash "$deployed/deploy.sh" >"$work/out-b" 2>&1; then b_row="$(newest_row commit_sha)"; b_refusals="$(newest_row refusals)"; fi
 touch "$work/a-may-record"
 if wait "$deploy_a"; then a_status=0; else a_status=$?; fi
 if [ "$b_row" = "$b_checked" ] && [ -z "$b_refusals" ] && [ "$a_status" -eq 0 ] && [ "$(newest_row commit_sha)" = "$a_checked" ] \
-   && newest_row refusals | grep -q "^HEAD moved from ${a_checked:0:9} to ${b_checked:0:9}"; then
-  pass "two deploys of one repo at once each record the commit their own check passed"
+   && [ -z "$(newest_row refusals)" ]; then
+  pass "two deploys of one repo at once each record their measured artifact revision"
 else fail "two deploys at once: A ($a_status): $(cat "$work/out-a") B: $(cat "$work/out-b") B's row: $b_row / $b_refusals A's row: $(newest_row commit_sha) / $(newest_row refusals)"; fi
 
 # llm-bridge-server's deploy.sh runs itself again inside the unit detach starts,
 # under run-detached, and checks, builds, waits and records there.
 checked="$(git -C "$deployed" rev-parse HEAD)"
-if (cd "$deployed" && DEPLOY_DETACHED=1 DEPLOY_MIDDLE="$(land_while_waiting "landed while the detached deploy waited")" \
+if (cd "$deployed" && DEPLOY_DETACHED=1 DEPLOY_BUILT_REVISION="$checked" DEPLOY_MIDDLE="$(land_while_waiting "landed after the detached build")" \
       "$gate" run-detached bash "$deployed/deploy.sh") >"$work/out" 2>&1 \
-   && [ "$(newest_row commit_sha)" = "$checked" ] \
-   && newest_row refusals | grep -q "^HEAD moved from ${checked:0:9} to $(git -C "$deployed" rev-parse --short=9 HEAD) between check and record"; then
-  pass "inside the unit detach starts, record still names the commit check passed when HEAD moves"
-else fail "detached deploy with HEAD moving: $(cat "$work/out") row: $(newest_row commit_sha) / $(newest_row refusals)"; fi
+   && [ "$(newest_row commit_sha)" = "$checked" ] && [ -z "$(newest_row refusals)" ]; then
+  pass "inside the detached unit, the artifact handoff keeps a later HEAD out of the ledger"
+else fail "detached artifact handoff: $(cat "$work/out") row: $(newest_row commit_sha) / $(newest_row refusals)"; fi
 
 # --- the report to the session that started a detached deploy -----------------
 # A stand-in bridge answers /health and records each /sessions/<id>/send body.
@@ -390,14 +430,18 @@ cat >"$work/fake-bin/sudo" <<'SH'
 #!/usr/bin/env bash
 for argument in "$@"; do
   case "$argument" in --property=StandardOutput=append:*) echo "${argument#--property=StandardOutput=append:}" >>"$DETACH_TARGETS" ;; esac
+  case "$argument" in --setenv=DEPLOY_GATE_BUILT_REVISION=*) echo "$argument" >>"$DETACH_CARRIED" ;; esac
 done
 SH
 chmod +x "$work/fake-bin/sudo"
+artifact_revision_to_carry="$(git -C "$deployed" rev-parse HEAD)"
 detach_once() {
-  (cd "$work/repos/some-store" && PATH="$work/fake-bin:$PATH" DETACH_TARGETS="$work/detach-targets" \
+  (cd "$work/repos/some-store" && PATH="$work/fake-bin:$PATH" DETACH_TARGETS="$work/detach-targets" DETACH_CARRIED="$work/detach-carried" \
+    DEPLOY_GATE_BUILT_REVISION="$artifact_revision_to_carry" \
     "$gate" detach "$work/home/.cache/shared-deploy.log" -- true)
 }
 : >"$work/detach-targets"
+: >"$work/detach-carried"
 detach_once >"$work/out" 2>&1 || fail "first detach: $(cat "$work/out")"
 first_log="$(sed -n 1p "$work/detach-targets")"
 echo "first run still building" >>"$first_log"
@@ -405,8 +449,9 @@ detach_once >"$work/out" 2>&1 || fail "second detach: $(cat "$work/out")"
 second_log="$(sed -n 2p "$work/detach-targets")"
 if [ -n "$first_log" ] && [ -n "$second_log" ] && [ "$first_log" != "$second_log" ] \
    && grep -q "first run still building" "$first_log" \
-   && [ "$(readlink "$work/home/.cache/shared-deploy.log")" = "$second_log" ]; then
-  pass "a second detached deploy writes its own log, leaves the first one's alone, and the shared path points at the newest"
+   && [ "$(readlink "$work/home/.cache/shared-deploy.log")" = "$second_log" ] \
+   && grep -qx -- "--setenv=DEPLOY_GATE_BUILT_REVISION=$artifact_revision_to_carry" "$work/detach-carried"; then
+  pass "a detached deploy carries its artifact revision and keeps overlapping logs separate"
 else fail "shared detach log: first=$first_log second=$second_log link=$(readlink "$work/home/.cache/shared-deploy.log" || true)"; fi
 
 echo

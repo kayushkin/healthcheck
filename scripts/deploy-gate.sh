@@ -8,8 +8,9 @@
 #                         it lets the deploy go ahead, it notes the commit it
 #                         checked, for record.
 #   deploy-gate record    run last, after the service is up. Appends the deploy
-#                         to repo-store's ledger: the commit check passed in
-#                         this deploy run, not HEAD as record finds it.
+#                         to repo-store's ledger. A Go deploy passes its built
+#                         binary's vcs.revision as DEPLOY_GATE_BUILT_REVISION;
+#                         without it, the row is flagged rather than guessed.
 #   deploy-gate status    print what check would say, exit 0 either way.
 #   deploy-gate register  register this tree, and every sibling tree its Go build
 #                         reads, with repo-store, as the main clone of its repo.
@@ -107,11 +108,15 @@
 # the unit that detach starts. So record finds the note with no deploy.sh
 # passing anything, and two deploys of one repo at once each find their own.
 #
-# Record writes the noted commit. When HEAD has moved since check, it flags the
-# row with a refusal naming both commits, as it flags a tree that went unfit.
-# When no check in this deploy run noted a commit (record ran alone, or the
-# check ran under an older gate), record writes HEAD and flags the row as not
-# knowing which commit was built.
+# A Go deploy that can read its completed artifact must call:
+#
+#   DEPLOY_GATE_BUILT_REVISION="$(go version -m ./program | awk ...)" deploy-gate record
+#
+# `record` writes that full revision as the ledger's commit. The check note is
+# source provenance, not evidence of what the compiler produced. A missing or
+# different artifact revision flags the row. With a check but no handoff, the
+# row keeps the checked commit only as an explicitly unmeasured fallback. With
+# neither, record refuses rather than inventing a revision from HEAD.
 #
 # WHY DETACH REPORTS BACK
 #
@@ -242,6 +247,8 @@ repo_store() { # repo_store <method> <path> [json] → body on stdout, fails on 
 }
 
 json_field() { python3 -c 'import json,sys; d=json.load(sys.stdin); v=d.get(sys.argv[1]); print("" if v is None else v)' "$1"; }
+
+is_full_commit_sha() { [[ "$1" =~ ^[0-9a-f]{40}$ ]]; }
 
 urlencode() { python3 -c 'import sys,urllib.parse; print(urllib.parse.quote(sys.argv[1]))' "$1"; }
 
@@ -386,7 +393,7 @@ BRIDGE_HEALTH_WAIT_SECONDS="${DEPLOY_GATE_BRIDGE_HEALTH_WAIT_SECONDS:-180}"
 # What the detached run needs from its caller's environment, whatever the repo.
 # record names the deployer from CLAUDE_CODE_SESSION_ID and AI_AGENT, and must
 # see an override; the report goes to LLM_BRIDGE_SESSION_ID.
-detach_carried_variables=(HOME PATH LLM_BRIDGE_SESSION_ID CLAUDE_CODE_SESSION_ID AI_AGENT DEPLOY_GATE_OVERRIDE)
+detach_carried_variables=(HOME PATH LLM_BRIDGE_SESSION_ID CLAUDE_CODE_SESSION_ID AI_AGENT DEPLOY_GATE_OVERRIDE DEPLOY_GATE_BUILT_REVISION)
 
 # report_to_starting_session <exit status> — tell the bridge session that started
 # this deploy how it ended. Returns non-zero when a session should have been told
@@ -700,22 +707,36 @@ case "$mode" in
       repo_json="$(repo_store POST /repos "$(python3 -c 'import json,sys,os; print(json.dumps({"name":os.path.basename(sys.argv[1]),"path":sys.argv[1]}))' "$top")")" || die "could not register $top with repo-store at $REPO_STORE_BASE; the deploy happened and is NOT recorded"
       repo_id="$(printf '%s' "$repo_json" | json_field id)"
     fi
-    # The commit this deploy built is the one check passed in this deploy run,
-    # not HEAD now (WHICH COMMIT RECORD WRITES, above). A run_id that cannot be
-    # worked out leaves checked_sha empty, and the row says so below.
+    # check records the source it approved. The built binary's vcs.revision,
+    # when its deploy script passes it, is the only evidence of the artifact
+    # that actually went out.
     checked_sha=""
     note=""
     if run_id="$(deploy_run_id)"; then
       note="$(check_note_of "$run_id")"
       if [ -f "$note" ]; then checked_sha="$(sed -n 's/^commit=//p' "$note")"; fi
     fi
-    if [ -n "$checked_sha" ]; then
-      deployed_sha="$checked_sha"
-      [ "$checked_sha" = "$head_sha" ] \
-        || refusals+=("HEAD moved from ${checked_sha:0:9} to ${head_sha:0:9} between check and record: this row records ${checked_sha:0:9}, which check passed; if HEAD moved before the build ran, the build read a later commit")
+    built_revision="${DEPLOY_GATE_BUILT_REVISION:-}"
+    if [ -n "$built_revision" ] && is_full_commit_sha "$built_revision"; then
+      deployed_sha="$built_revision"
+      if [ -n "$checked_sha" ]; then
+        [ "$built_revision" = "$checked_sha" ] \
+          || refusals+=("built artifact reports ${built_revision:0:9}, but check passed ${checked_sha:0:9}: the ledger records the artifact revision, not the checked source revision")
+      else
+        refusals+=("no check in this deploy run noted a source commit: built artifact revision ${built_revision:0:9} was measured, but its pre-build source check is unknown")
+      fi
+      git -C "$top" cat-file -e "${built_revision}^{commit}" 2>/dev/null \
+        || refusals+=("built artifact reports ${built_revision:0:9}, which this source tree cannot resolve to a commit")
     else
-      deployed_sha="$head_sha"
-      refusals+=("no check in this deploy run noted a commit, so which commit was built is not known: this row records ${head_sha:0:9}, HEAD at record time")
+      [ -n "$checked_sha" ] || die "record needs DEPLOY_GATE_BUILT_REVISION: no check in this deploy run identifies even an unmeasured fallback, and record will not derive a commit from HEAD"
+      deployed_sha="$checked_sha"
+      if [ -n "$built_revision" ]; then
+        refusals+=("built artifact revision '$built_revision' is not a full 40-character lowercase commit sha: this row records checked source ${checked_sha:0:9}, not a measured artifact revision")
+      else
+        refusals+=("built artifact's vcs.revision was not passed as DEPLOY_GATE_BUILT_REVISION: this row records checked source ${checked_sha:0:9}, not a measured artifact revision")
+      fi
+      [ "$checked_sha" = "$head_sha" ] \
+        || refusals+=("HEAD moved from ${checked_sha:0:9} to ${head_sha:0:9} between check and record: without a measured artifact revision, the build source is unknown")
     fi
     on_default=false
     if [ -n "$trunk" ] && git -C "$top" merge-base --is-ancestor "$deployed_sha" "$trunk"; then on_default=true; fi
@@ -723,7 +744,7 @@ case "$mode" in
       # Nobody overrode anything, so say why the row carries refusals rather
       # than drop it.
       if [ -n "$checked_sha" ]; then
-        export DEPLOY_GATE_OVERRIDE="check passed in this deploy run; at record time HEAD had moved or the tree was not fit"
+        export DEPLOY_GATE_OVERRIDE="recorded with a source check, but artifact provenance or the current tree was not clean"
       else
         export DEPLOY_GATE_OVERRIDE="recorded without a passing check in this deploy run"
       fi
