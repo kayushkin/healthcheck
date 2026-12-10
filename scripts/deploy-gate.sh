@@ -395,11 +395,61 @@ BRIDGE_HEALTH_WAIT_SECONDS="${DEPLOY_GATE_BRIDGE_HEALTH_WAIT_SECONDS:-180}"
 # see an override; the report goes to LLM_BRIDGE_SESSION_ID.
 detach_carried_variables=(HOME PATH LLM_BRIDGE_SESSION_ID CLAUDE_CODE_SESSION_ID AI_AGENT DEPLOY_GATE_OVERRIDE DEPLOY_GATE_BUILT_REVISION)
 
+# write_detached_report_provenance <checked|recorded> <full revision> — keep the
+# one revision a detached session report may name. A separate gate process runs
+# check and record inside the deploy script, so it cannot update run-detached's
+# environment. The per-run file is the handoff. It is present only for detach.
+write_detached_report_provenance() {
+  local state="$1" revision="$2" provenance_file="${DEPLOY_GATE_REPORT_PROVENANCE_FILE:-}"
+  [ -n "$provenance_file" ] || return 0
+  python3 - "$provenance_file" "$state" "$(basename "$top")" "$revision" <<'PY'
+import json, os, re, sys
+path, state, repo, revision = sys.argv[1:]
+if state not in {"checked", "recorded"}:
+    raise SystemExit("unknown deploy-report provenance state: " + state)
+if not re.fullmatch(r"[0-9a-f]{40}", revision):
+    raise SystemExit("deploy-report provenance needs a full commit revision")
+directory = os.path.dirname(path)
+if not os.path.isdir(directory):
+    raise SystemExit("deploy-report provenance directory does not exist: " + directory)
+temporary_path = path + ".tmp." + str(os.getpid())
+try:
+    with open(temporary_path, "w", encoding="utf-8") as file:
+        json.dump({"state": state, "repo": repo, "revision": revision}, file)
+        file.write("\n")
+    os.replace(temporary_path, path)
+finally:
+    try:
+        os.unlink(temporary_path)
+    except FileNotFoundError:
+        pass
+PY
+}
+
+# detached_report_provenance — emit the one checked or recorded revision which
+# a detached report can state. A missing or malformed handoff is not evidence.
+detached_report_provenance() {
+  local provenance_file="${DEPLOY_GATE_REPORT_PROVENANCE_FILE:-}"
+  [ -n "$provenance_file" ] && [ -r "$provenance_file" ] || return 1
+  python3 - "$provenance_file" <<'PY'
+import json, re, sys
+with open(sys.argv[1], encoding="utf-8") as file:
+    provenance = json.load(file)
+if provenance.get("state") not in {"checked", "recorded"}:
+    raise SystemExit("unknown state")
+if not isinstance(provenance.get("repo"), str) or not provenance["repo"]:
+    raise SystemExit("missing repo")
+if not isinstance(provenance.get("revision"), str) or not re.fullmatch(r"[0-9a-f]{40}", provenance["revision"]):
+    raise SystemExit("missing full revision")
+print(json.dumps(provenance))
+PY
+}
+
 # report_to_starting_session <exit status> — tell the bridge session that started
 # this deploy how it ended. Returns non-zero when a session should have been told
 # and was not; the caller turns that into a failed unit.
 report_to_starting_session() {
-  local status="$1" session="${LLM_BRIDGE_SESSION_ID:-}" token body attempt
+  local status="$1" session="${LLM_BRIDGE_SESSION_ID:-}" token body attempt provenance
   if [ -z "$session" ]; then
     echo "deploy-gate: no LLM_BRIDGE_SESSION_ID, so this deploy was not started from a bridge session and no session is told how it went"
     return 0
@@ -409,15 +459,31 @@ report_to_starting_session() {
     echo "deploy-gate: ERROR: no LLMBRIDGE_SERVICE_TOKEN in $BRIDGE_TOKEN_FILE, so session $session is NOT told how the deploy went" >&2
     return 1
   fi
-  body="$(python3 - "$status" "$(basename "$top")" "$(git -C "$top" rev-parse --short=9 HEAD)" "${DEPLOY_GATE_LOG:-}" <<'PY'
+  provenance="$(detached_report_provenance 2>/dev/null || true)"
+  body="$(python3 - "$status" "$(basename "$top")" "$provenance" "${DEPLOY_GATE_LOG:-}" <<'PY'
 import json,sys
-status,repo,sha,log=sys.argv[1:]
+status,fallback_repo,raw_provenance,log=sys.argv[1:]
 outcome="succeeded" if status=="0" else "FAILED (exit %s)" % status
+try:
+    provenance=json.loads(raw_provenance) if raw_provenance else None
+except json.JSONDecodeError:
+    provenance=None
+if provenance:
+    repo=provenance["repo"]
+    revision=provenance["revision"][:9]
+    if provenance["state"]=="recorded":
+        revision_summary="The deployment ledger recorded revision %s." % revision
+    else:
+        revision_summary="The deployment check accepted revision %s; no recorded revision was available." % revision
+else:
+    repo=fallback_repo
+    revision_summary=("This deploy left no trustworthy checked or recorded revision. "
+                      "This report does not infer one from current HEAD.")
 try:
     tail="".join(open(log).readlines()[-25:]) if log else ""
 except OSError as error:
     tail="(could not read the log: %s)" % error
-text=("[deploy-gate] The deploy of %s at %s that this session started has finished: it %s.\n\n" % (repo,sha,outcome) +
+text=("[deploy-gate] The deploy of %s that this session started has finished: it %s.\n\n%s\n\n" % (repo,outcome,revision_summary) +
       "This is a report, not a new instruction; the user's last request still stands. If the deploy restarted "
       "llm-bridge, your turn may have been cut off and resumed on its own before this arrived. Check what the "
       "deploy changed, finish what the request still needs, and tell the user the outcome.\n\n"
@@ -483,10 +549,12 @@ case "$mode" in
     run_log="${log%.log}.$unit_stem.log"
     : >"$run_log"
     ln -sfn "$run_log" "$log"
+    report_provenance_file="${run_log}.provenance.json"
+    rm -f "$report_provenance_file"
     # Drop run logs no deploy has written to for a week. A run still going
     # writes to its file, so its mtime keeps it.
     find "$(dirname "$log")" -maxdepth 1 -type f -name "$(basename "${log%.log}").*-deploy-*.log" -mtime +7 -delete
-    unit_environment=(--setenv=DEPLOY_DETACHED=1 --setenv=DEPLOY_GATE_LOG="$run_log")
+    unit_environment=(--setenv=DEPLOY_DETACHED=1 --setenv=DEPLOY_GATE_LOG="$run_log" --setenv=DEPLOY_GATE_REPORT_PROVENANCE_FILE="$report_provenance_file")
     for name in "${carried[@]}"; do
       if [ -n "${!name+x}" ]; then unit_environment+=(--setenv="$name=${!name}"); fi
     done
@@ -698,6 +766,8 @@ case "$mode" in
     find "$check_notes_dir" -maxdepth 1 -type f -mmin +1440 -delete
     printf 'tree=%s\ncommit=%s\n' "$top" "$head_sha" >"$(check_note_of "$run_id")" \
       || die "could not write the note of the commit checked to $check_notes_dir; the deploy was stopped before it began"
+    write_detached_report_provenance checked "$head_sha" \
+      || die "could not save the checked revision for the detached session report; the deploy was stopped before it began"
     exit 0
     ;;
 
@@ -759,6 +829,8 @@ print(json.dumps({"commit_sha":sha,"branch":branch,"default_branch":default,"sou
 PY
 )"
     repo_store POST "/repos/$repo_id/deployments" "$payload" >/dev/null || die "repo-store at $REPO_STORE_BASE refused or did not answer; the deploy happened and is NOT recorded. Payload: $payload"
+    write_detached_report_provenance recorded "$deployed_sha" \
+      || die "the deploy was recorded, but its recorded revision could not be saved for the detached session report"
     if [ -n "$checked_sha" ]; then rm -f "$note"; fi
     echo "deploy-gate: recorded ${deployed_sha:0:9} in the deploy ledger (repo $repo_id)"
     if [ "${#refusals[@]}" -gt 0 ]; then

@@ -17,7 +17,9 @@
 #   - an unregistered sibling is refused until register runs, then passes;
 #   - a second clone of a registered repo is refused by check and by register;
 #   - a detached deploy's report waits for a bridge that is still starting, and
-#     gives up with a reason when the bridge stays down;
+#     gives up with a reason when the bridge stays down; it names the recorded
+#     revision rather than a later HEAD, and names no revision when neither a
+#     check nor record established one;
 #   - two detached deploys with one log path each write their own file, and the
 #     second does not empty the first's;
 #   - with the host settings file naming the bridge, check, status and record
@@ -409,9 +411,29 @@ run_detached_with_report() {
 late_bridge_starter=$!
 if run_detached_with_report 30 >"$work/out" 2>&1 \
    && grep -q "answered /health after" "$work/out" && grep -q "told session br_test" "$work/out" \
-   && grep -q "/sessions/br_test/send" "$work/bridge-received"; then
+   && grep -q "/sessions/br_test/send" "$work/bridge-received" \
+   && grep -q "no trustworthy checked or recorded revision" "$work/bridge-received"; then
   pass "the report waits for a bridge that is still starting, then reaches the session"
 else fail "late bridge report: $(cat "$work/out")"; fi
+
+# A detached run whose source moves after its artifact was built must report the
+# revision record used, not the HEAD that exists after the command returns.
+: >"$work/bridge-received"
+detached_checked="$(git -C "$deployed" rev-parse HEAD)"
+detached_provenance="$work/detached-report-provenance.json"
+if (cd "$deployed" && DEPLOY_DETACHED=1 LLM_BRIDGE_SESSION_ID=br_test \
+      LLM_BRIDGE_URL="http://127.0.0.1:$bridge_port" LLM_BRIDGE_TOKEN_FILE="$work/bridge-tokens.env" \
+      DEPLOY_GATE_LOG="$work/detached-deploy.log" DEPLOY_GATE_REPORT_PROVENANCE_FILE="$detached_provenance" \
+      DEPLOY_GATE_BUILT_REVISION="$detached_checked" \
+      DEPLOY_MIDDLE="$(land_while_waiting "landed after the detached report artifact")" \
+      "$gate" run-detached bash "$deployed/deploy.sh") >"$work/detached-deploy.log" 2>&1; then
+  detached_later_head="$(git -C "$deployed" rev-parse HEAD)"
+  if [ "$detached_later_head" != "$detached_checked" ] \
+     && grep -q "recorded revision ${detached_checked:0:9}" "$work/bridge-received" \
+     && ! grep -q "${detached_later_head:0:9}" "$work/bridge-received"; then
+    pass "a detached report names its recorded revision, not a later HEAD"
+  else fail "detached report revision: $(cat "$work/bridge-received")"; fi
+else fail "detached deploy report: $(cat "$work/detached-deploy.log")"; fi
 pkill -P "$late_bridge_starter" 2>/dev/null || true; kill "$late_bridge_starter" 2>/dev/null || true
 wait "$late_bridge_starter" 2>/dev/null || true
 
