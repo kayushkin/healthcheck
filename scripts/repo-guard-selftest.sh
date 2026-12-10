@@ -331,6 +331,84 @@ else
   echo "SKIP  node nested-sibling fixtures (npm is not on PATH)"
 fi
 
+# ------------------------------------------------------ fixture IN-REPO LINK
+# Packages two folders down, and a `file:` link to a folder of the same repo —
+# the shape of llm-bridge-server's ui/bridge-ui linking ../chat-core once the
+# standalone bridge-ui and chat-core repos were archived on 2026-12-10.
+#
+# Discovery: uirepo has no package.json above ui/*, so its three packages are
+# swept; monorepo has one at its root, so packages/inner is left to the root's
+# own install and only `monorepo` is swept.
+#
+# Install: uiapp links uilib, and uilib's `prepare` resolves uileaf through
+# uilib's OWN node_modules, which only uilib's own install creates. The guard
+# used to skip a link into a repo it had already cloned, so uiapp's install ran
+# uilib's `prepare` with uilib never installed and failed, as bridge-ui did when
+# chat-core's `prepare` found no tsc.
+INREPODIR="$ROOT/in-repo"
+mkdir -p "$INREPODIR/uirepo" "$INREPODIR/monorepo"
+
+# write_node_pkg <dir> <file: sibling name or -> <prepare script or ->
+write_node_pkg() {
+  local dir="$1" sibling="$2" prepare="$3"
+  mkdir -p "$dir"
+  NAME="$(basename "$dir")" SIBLING="$sibling" PREPARE="$prepare" python3 -c '
+import json, os, sys
+name, sibling, prepare = (os.environ[k] for k in ("NAME", "SIBLING", "PREPARE"))
+scripts = {"build": "node -e \"0\""}
+if prepare != "-":
+    scripts["prepare"] = prepare
+pkg = {"name": name, "version": "1.0.0", "private": True, "scripts": scripts}
+root = {"name": name, "version": "1.0.0"}
+packages = {"": root}
+if sibling != "-":
+    pkg["dependencies"] = root["dependencies"] = {sibling: "file:../" + sibling}
+    packages["../" + sibling] = {"version": "1.0.0"}
+    packages["node_modules/" + sibling] = {"resolved": "../" + sibling, "link": True}
+lock = {"name": name, "version": "1.0.0", "lockfileVersion": 3, "requires": True,
+        "packages": packages}
+with open(os.path.join(sys.argv[1], "package.json"), "w") as handle:
+    handle.write(json.dumps(pkg, indent=2) + "\n")
+with open(os.path.join(sys.argv[1], "package-lock.json"), "w") as handle:
+    handle.write(json.dumps(lock, indent=2) + "\n")
+' "$dir"
+}
+
+commit_fixture_repo() {  # commit_fixture_repo <dir>
+  git -C "$1" init -q .
+  git -C "$1" config user.email selftest@localhost
+  git -C "$1" config user.name selftest
+  echo node_modules > "$1/.gitignore"
+  git -C "$1" add -A
+  git -C "$1" commit -qm init
+}
+
+write_node_pkg "$INREPODIR/uirepo/ui/uileaf" - -
+write_node_pkg "$INREPODIR/uirepo/ui/uilib" uileaf 'node -e "require.resolve(\"uileaf/package.json\")"'
+write_node_pkg "$INREPODIR/uirepo/ui/uiapp" uilib -
+commit_fixture_repo "$INREPODIR/uirepo"
+write_node_pkg "$INREPODIR/monorepo" - -
+write_node_pkg "$INREPODIR/monorepo/packages/inner" - -
+commit_fixture_repo "$INREPODIR/monorepo"
+
+if command -v npm >/dev/null 2>&1; then
+  REPOS_DIR="$INREPODIR" REPORT="$ROOT/in-repo-node.json" bash "$AUDIT" --node >"$ROOT/in-repo.out" 2>&1
+
+  in_repo_status() {  # in_repo_status <package>
+    report_field "$ROOT/in-repo-node.json" \
+      "[r[\"status\"] for r in d[\"results\"] if r[\"repo\"]==\"$1\"][0]"
+  }
+  check "node: packages two folders down are swept when no package.json sits above them" \
+        "monorepo,uirepo/ui/uiapp,uirepo/ui/uileaf,uirepo/ui/uilib" \
+        "$(report_field "$ROOT/in-repo-node.json" '",".join(sorted(r["repo"] for r in d["results"]))')"
+  check "node: a package linked from a folder of its own repo is installed before its consumer" \
+        "ok" "$(in_repo_status uirepo/ui/uiapp)"
+  check "node: the linked package is ok swept on its own too" \
+        "ok" "$(in_repo_status uirepo/ui/uilib)"
+else
+  echo "SKIP  node in-repo link fixtures (npm is not on PATH)"
+fi
+
 # ------------------------------------------------------- fixture NO TOOLCHAIN
 # The other abort path, and the one the script's own comments already named: a
 # --node run from the scheduler's empty environment finds no npm and exits 2.

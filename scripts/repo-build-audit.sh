@@ -881,14 +881,18 @@ run_smoke() {
 }
 
 # list_node_packages — every package.json COMMITTED at HEAD, at the repo root or
-# one directory down (dash/, bridge-ui/ … but also argraphments/frontend/,
-# llm-bridge/ts/, claude-squad/web/). Prints "<repo>\t<subdir>", subdir empty at
-# the root.
+# one directory down (dash/, … but also argraphments/frontend/, llm-bridge/ts/,
+# claude-squad/web/), or two down where no package.json sits above it
+# (llm-bridge-server's ui/bridge-ui and ui/chat-core, whose standalone repos were
+# archived on 2026-12-10). Prints "<repo>\t<subdir>", subdir empty at the root.
 #
 # Asked of HEAD rather than the working tree, like everything else here: a
 # package.json that exists only on someone's disk is not something a fresh clone
-# would ever build. Depth is capped at 1 subdirectory so node_modules — which is
-# never committed, but is deep and enormous — cannot be walked into.
+# would ever build. Depth is capped at 2 subdirectories so the types-only
+# packages deeper in a tree (llm-bridge-server's internal/<store>/ts) are reached
+# only as `file:` links of the packages that use them. Two down is skipped under
+# a package.json: that is a monorepo (happy's packages/*), and its root install
+# is what builds those.
 list_node_packages() {
   local path name
   for path in "$REPOS_DIR"/*/; do
@@ -896,7 +900,16 @@ list_node_packages() {
     git -C "$path" rev-parse --git-dir >/dev/null 2>&1 || continue
     is_linked_worktree "$path" && continue
     git -C "$path" ls-tree -r HEAD --name-only 2>/dev/null |
-      grep -E '^([^/]+/)?package\.json$' |
+      grep -E '^([^/]+/){0,2}package\.json$' |
+      awk -F/ '
+        { committed[$0] = 1; listed[NR] = $0 }
+        END {
+          for (line = 1; line <= NR; line++) {
+            if (split(listed[line], part, "/") == 3 &&
+                (("package.json" in committed) || ((part[1] "/package.json") in committed))) continue
+            print listed[line]
+          }
+        }' |
       while IFS= read -r rel; do
         printf '%s\t%s\n' "$name" "$(dirname "$rel" | sed 's/^\.$//')"
       done
@@ -921,6 +934,18 @@ lockfile_at_head() {
     fi
   done
   echo none
+}
+
+# claim_package_install <pkg_dir> <workspace> — true the first time a package
+# directory is claimed for installing in this workspace, false after. mkdir is
+# the claim because it is atomic and leaves a mark a later call can see; a shell
+# variable would die in the $(...) subshell resolve_file_deps runs in.
+claim_package_install() {
+  local dir="$1" ws="$2" key
+  key=${dir#"$ws"/}
+  key=${key//\//%}
+  mkdir -p "$ws/.package-install-claims"
+  mkdir "$ws/.package-install-claims/$key" 2>/dev/null
 }
 
 # resolve_file_deps <pkg_dir> <workspace> — clone the committed HEAD of every
@@ -988,11 +1013,18 @@ for spec in deps.values():
     local how
     how=$(provision "$sibrepo" "$ws")
     case "$how" in
-      cached) continue ;;                 # already provisioned; don't recurse twice
+      cached) ;;                          # cloned already; the package may not be installed yet
       clone) ;;
       copy) echo "$sibrepo" ;;            # degraded: working tree, not a commit
       *) echo "!$sibrepo"; continue ;;
     esac
+    # Each linked PACKAGE is installed once, not each repo. A repo cloned already
+    # can still hold a package nobody installed: llm-bridge-server's ui/bridge-ui
+    # links ../chat-core, a folder of its own repo, and a clone-level `cached`
+    # here once skipped it: bridge-ui's install then ran chat-core's `prepare`
+    # with no node_modules of chat-core's own, and failed on a missing tsc (127).
+    # The claim also ends a cycle, as `cached` did.
+    claim_package_install "$target" "$ws" || continue
     # The sibling's OWN siblings first, and only then its install. `npm ci` runs
     # the sibling's `prepare`, and a `prepare` that compiles (bridge-ui's is
     # `tsc`) needs the packages it links with `file:` to be there already. The
@@ -1123,6 +1155,9 @@ if [ "$MODE" = "node" ]; then
     fi
 
     dir="$ws/$repo${sub:+/$sub}"
+    # The package under audit is installed below, by the stages; claimed here so
+    # a sibling that links back to it does not install it a second time.
+    claim_package_install "$dir" "$ws"
     dep_tokens=$(resolve_file_deps "$dir" "$ws")
     # A sibling that will not install from its own committed lockfile is drift of
     # the same family, and reporting it as the CONSUMER's build failure would send
