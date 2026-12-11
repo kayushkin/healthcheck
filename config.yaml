@@ -73,7 +73,7 @@ deep_health:
 # its cleanup agent handles; disk-postgres, the same disk as
 # disk-root-nearly-full while the cluster lives on /; "machine stats from
 # this server", which fails only when llm-bridge or postgres does; and
-# orchestrator-inputs, a failing input of orchestratord's, not an outage.
+# orchestrator-inputs, a failing input of the orchestrator's, not an outage.
 discord_alerts:
   posted_outages_file: "~/.local/state/healthcheck/discord-posted-outages.json"
   checks:
@@ -211,11 +211,6 @@ services:
     command: ["/home/kayushkincom/repos/healthcheck/scripts/discord-signup-gateway-status.sh"]
     expect_output: "ok"
 
-  - name: orchestrator
-    type: systemd
-    unit: orchestrator
-    auto_restart: true
-
   # The game's instance server (fantasy-movement-raid-slop): QUIC and
   # WebTransport on UDP 443. The unit check restarts it; the probe check makes a
   # real connection and passes when the server refuses its impossible join
@@ -241,15 +236,16 @@ services:
     type: http
     url: http://localhost:8192/health
 
-  # orchestratord's input board: 503 while any input it reads (the sweep, the
-  # bridge sessions, the chat briefs, the todos, ...) is failing or has gone
-  # unread past its stale time, so a sweep that stops working is not silent.
-  # The unit check above restarts the service; this one only reports, on the
-  # status page and in the alerts log. Not on Discord: the operator asked for
-  # outages only there, and a failing input is not one.
+  # The orchestrator's input board, inside llm-bridge-server: 503 while any
+  # input it reads (the sweep, the bridge sessions, the chat briefs, the
+  # todos, ...) is failing or has gone unread past its stale time, so a sweep
+  # that stops working is not silent; also 503 while orchestrator.enabled is
+  # off. It only reports, on the status page and in the alerts log. Not on
+  # Discord: the operator asked for outages only there, and a failing input is
+  # not one.
   - name: orchestrator-inputs
     type: http
-    url: http://localhost:8310/input-health
+    llm_bridge_route: /orchestrator/input-health
 
   # Codex agent: ephemeral `codex app-server` process spawned by
   # llm-bridge-codex. Probe the auth token + process freshness; recover by

@@ -183,6 +183,11 @@ type ServiceConfig struct {
 	// checks) is switched on by a host-local environment file, not by editing
 	// this tracked file.
 	EnabledByEnvironmentVariable string `yaml:"enabled_by_environment_variable,omitempty"`
+	// LLMBridgeRoute, set on an http check instead of url, is a path on
+	// llm_bridge_url. LoadConfig makes URL from the two, and the check sends
+	// the bridge's service token and passes only on a 2xx, because every
+	// route there needs a credential and a 4xx means the check is wrong.
+	LLMBridgeRoute string `yaml:"llm_bridge_route,omitempty"`
 }
 
 type ResourceConfig struct {
@@ -235,6 +240,11 @@ func LoadConfig(path string) (*Config, error) {
 			return nil, err
 		}
 	}
+	for i := range cfg.Services {
+		if err := cfg.resolveLLMBridgeRoute(&cfg.Services[i]); err != nil {
+			return nil, err
+		}
+	}
 	for i := range cfg.Resources {
 		if err := validateResourceConfig(cfg.CheckInterval, &cfg.Resources[i]); err != nil {
 			return nil, err
@@ -253,6 +263,29 @@ func LoadConfig(path string) (*Config, error) {
 	}
 	cfg.LLMBridgeServiceToken = os.Getenv(llmBridgeServiceTokenEnvironmentVariable)
 	return &cfg, nil
+}
+
+// resolveLLMBridgeRoute makes the URL of an http check that names a route on
+// the bridge, so the status row carries the address it called like any other
+// http check's.
+func (cfg *Config) resolveLLMBridgeRoute(svc *ServiceConfig) error {
+	if svc.LLMBridgeRoute == "" {
+		return nil
+	}
+	if svc.Type != "http" {
+		return fmt.Errorf("check %s: llm_bridge_route is for an http check, not %q", svc.Name, svc.Type)
+	}
+	if svc.URL != "" {
+		return fmt.Errorf("check %s: set url or llm_bridge_route, not both", svc.Name)
+	}
+	if cfg.LLMBridgeURL == "" {
+		return fmt.Errorf("check %s: llm_bridge_route needs llm_bridge_url", svc.Name)
+	}
+	if !strings.HasPrefix(svc.LLMBridgeRoute, "/") {
+		return fmt.Errorf("check %s: llm_bridge_route %q must start with /", svc.Name, svc.LLMBridgeRoute)
+	}
+	svc.URL = strings.TrimSuffix(cfg.LLMBridgeURL, "/") + svc.LLMBridgeRoute
+	return nil
 }
 
 // checkSwitchedOn reads the variable a check's switch names: "true" is on,

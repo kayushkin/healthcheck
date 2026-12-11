@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os/exec"
@@ -439,6 +440,9 @@ func (c *Checker) checkHTTP(svc ServiceConfig) error {
 		timeout = 10 * time.Second
 	}
 	client := &http.Client{Timeout: timeout}
+	if svc.LLMBridgeRoute != "" {
+		return c.checkLLMBridgeRoute(client, svc)
+	}
 	resp, err := client.Get(svc.URL)
 	if err != nil {
 		return err
@@ -448,6 +452,33 @@ func (c *Checker) checkHTTP(svc ServiceConfig) error {
 		return fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 	return nil
+}
+
+// checkLLMBridgeRoute calls a route on the bridge with its service token. It
+// passes only on a 2xx: a 401 or 403 there is a check that cannot see what it
+// watches, which must not read as healthy.
+func (c *Checker) checkLLMBridgeRoute(client *http.Client, svc ServiceConfig) error {
+	if c.config.LLMBridgeServiceToken == "" {
+		return fmt.Errorf("%s is not set, so %s cannot be called", llmBridgeServiceTokenEnvironmentVariable, svc.URL)
+	}
+	request, err := http.NewRequest(http.MethodGet, svc.URL, nil)
+	if err != nil {
+		return err
+	}
+	request.Header.Set("X-LLM-Bridge-Service-Token", c.config.LLMBridgeServiceToken)
+	resp, err := client.Do(request)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 200 && resp.StatusCode <= 299 {
+		return nil
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 512))
+	if err != nil {
+		return fmt.Errorf("HTTP %d, and its body could not be read: %v", resp.StatusCode, err)
+	}
+	return fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 }
 
 // checkSystemd asks for LoadState alongside ActiveState rather than using
