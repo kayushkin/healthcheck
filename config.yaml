@@ -67,8 +67,9 @@ deep_health:
 # Without them nothing posts.
 #
 # Only what needs a person: a nearly full disk, memory too short for earlyoom
-# to fix (it kills at 12% free, and memory reads 90% at 10% free), and a
-# service down for minutes. Not posted: swap and cpu-sustained, which measure
+# to fix (it kills at 12% free, and memory reads 90% at 10% free), a
+# service down for minutes, and a harness login that is signed out or about
+# to end, which a person must sign in again. Not posted: swap and cpu-sustained, which measure
 # load (swap sits full here while half the memory is free); disk-root, which
 # its cleanup agent handles; disk-postgres, the same disk as
 # disk-root-nearly-full while the cluster lives on /; "machine stats from
@@ -82,6 +83,7 @@ discord_alerts:
     - llm-bridge
     - earlyoom
     - postgres
+    - harness-logins
 
 # Drives, batteries and reporting of every machine connected to the bridge at
 # llm_bridge_url, and of the machines on the servers it is connected to. Each
@@ -246,6 +248,15 @@ services:
   - name: orchestrator-inputs
     type: http
     llm_bridge_route: /orchestrator/input-health
+
+  # Harness logins on every machine the bridge knows, inside llm-bridge-server:
+  # 503 naming each harness with an enabled instance whose CLI login is signed
+  # out, or ends within 3 days (a Claude Code login ends at its refresh
+  # token's expiry, which a token refresh does not move). Posted to Discord: a
+  # login that ends stops every session of that harness on that machine.
+  - name: harness-logins
+    type: http
+    llm_bridge_route: /machines/harness-login-problems
 
   # Codex agent: ephemeral `codex app-server` process spawned by
   # llm-bridge-codex. Probe the auth token + process freshness; recover by
