@@ -6,7 +6,8 @@
 #   deploy-gate check     run first, from the repo. Exits 1 and names every
 #                         reason when the tree is not fit to deploy from. When
 #                         it lets the deploy go ahead, it notes the commit it
-#                         checked, for record.
+#                         checked, for record. A deploy that commits and pushes
+#                         its own build output runs it again after the push.
 #   deploy-gate record    run last, after the service is up. Appends the deploy
 #                         to repo-store's ledger. A Go deploy passes its built
 #                         binary's vcs.revision as DEPLOY_GATE_BUILT_REVISION
@@ -129,6 +130,29 @@
 # vcs.modified. A deploy with no go.mod, whose artifact has no such stamp, may
 # leave it unset. Measured 2026-12-14: videostack@7d23978 was recorded clean
 # while its binary said vcs.modified=true, because of two untracked JSON files.
+#
+# A DEPLOY THAT COMMITS ITS OWN BUILD OUTPUT
+#
+# Some deploys commit what they build: dash its dist/, kayushkin.com its
+# build/. That commit is made after the first check. While record wrote the
+# commit the one check had passed, the ledger named the commit before it: until
+# 2026-12-14 every such deploy that changed its output left one commit on main
+# that the ledger did not call live, and its row was flagged "HEAD moved". Such
+# a deploy.sh works in this order:
+#
+#   deploy-gate check      the tree as the deploy found it
+#   build, and commit the build output
+#   build the binary       stamped with the commit that holds the output
+#   git push
+#   deploy-gate check      again: the pushed commit, which replaces the note
+#   install, restart
+#   deploy-gate record     with the binary's revision, as above
+#
+# The second check holds the build commit to every rule the first one held the
+# tree to, so one that was not pushed stops the deploy before the install.
+# Record then finds the binary's revision equal to a commit the gate checked,
+# and the row names the commit the deploy ends on, with no flag. A commit of
+# build output made after record cannot be in the row: commit before the build.
 #
 # WHY DETACH REPORTS BACK
 #

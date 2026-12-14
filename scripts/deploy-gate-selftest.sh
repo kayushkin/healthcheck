@@ -31,6 +31,10 @@
 #     artifact was built, flags a missing or different artifact revision, and
 #     never falls back to HEAD when neither a check nor an artifact identifies
 #     what was deployed;
+#   - a deploy that commits its own build output, pushes it and checks again
+#     records the commit it ends on, the tip of origin/main, with no flag; the
+#     second check refuses a build commit that was not pushed, and no row is
+#     written;
 #   - record flags a row whose binary is stamped vcs.modified=true
 #     (DEPLOY_GATE_BUILT_MODIFIED), and a Go tree's row that passes a revision
 #     but no vcs.modified; a tree with no go.mod may leave it unset; check warns
@@ -392,6 +396,56 @@ if bash "$deployed/record-only.sh" >"$work/out" 2>&1; then
 elif grep -q "record needs DEPLOY_GATE_BUILT_REVISION" "$work/out"; then
   pass "record with neither a check nor an artifact revision refuses rather than deriving HEAD"
 else fail "record without provenance: $(cat "$work/out")"; fi
+
+# A deploy that commits its own build output ends on a commit the first check
+# never saw. Its deploy.sh commits that output before it builds the binary,
+# pushes, checks again, and passes the binary's revision to record. The second
+# check replaces the first one's note, so the row names the commit the deploy
+# ends on, which is the tip of origin/main, and carries no flag. Without the
+# second check that row is flagged: the "different measured artifact revision"
+# case above. DEPLOY_SKIP_PUSH leaves the build commit unpushed.
+cat >"$deployed/deploy-with-build-commit.sh" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+( cd "$(dirname "$0")" && "$HOME/bin/deploy-gate" check )
+printf '%s\n' "$DEPLOY_BUILD_OUTPUT" >build-output.txt
+git add build-output.txt
+git diff --cached --quiet || git commit -qm "build: update the build output"
+built_revision="$(git rev-parse HEAD)"
+[ -n "${DEPLOY_SKIP_PUSH:-}" ] || git push -q origin HEAD
+( cd "$(dirname "$0")" && "$HOME/bin/deploy-gate" check )
+( cd "$(dirname "$0")" && DEPLOY_GATE_BUILT_REVISION="$built_revision" DEPLOY_GATE_BUILT_MODIFIED=false "$HOME/bin/deploy-gate" record )
+SH
+first_checked="$(git -C "$deployed" rev-parse HEAD)"
+if DEPLOY_BUILD_OUTPUT="first build" bash "$deployed/deploy-with-build-commit.sh" >"$work/out" 2>&1; then
+  ended_on="$(git -C "$deployed" rev-parse HEAD)"
+  if [ "$ended_on" != "$first_checked" ] && [ "$(git -C "$deployed" log -1 --format=%s)" = "build: update the build output" ] \
+     && [ "$(newest_row commit_sha)" = "$ended_on" ] && [ "$ended_on" = "$(git -C "$deployed" rev-parse origin/main)" ] \
+     && [ "$(newest_row on_default)" = True ] && [ -z "$(newest_row refusals)" ] && [ -z "$(newest_row override_reason)" ] \
+     && ! grep -q "flagged" "$work/out"; then
+    pass "a deploy that commits its build output, pushes and checks again records the commit it ends on, clean"
+  else fail "build commit with a second check: $(cat "$work/out") first check: $first_checked ended on: $ended_on row: $(newest_row commit_sha) / $(newest_row refusals)"; fi
+else fail "a deploy that commits its build output and checks again failed: $(cat "$work/out")"; fi
+
+# The same deploy with unchanged build output makes no commit, and records the
+# commit both checks saw.
+unchanged="$(git -C "$deployed" rev-parse HEAD)"
+if DEPLOY_BUILD_OUTPUT="first build" bash "$deployed/deploy-with-build-commit.sh" >"$work/out" 2>&1 \
+   && [ "$(git -C "$deployed" rev-parse HEAD)" = "$unchanged" ] && [ "$(newest_row commit_sha)" = "$unchanged" ] \
+   && [ -z "$(newest_row refusals)" ] && ! grep -q "flagged" "$work/out"; then
+  pass "a deploy whose build output did not change makes no commit and records the commit it checked, clean"
+else fail "unchanged build output: $(cat "$work/out") row: $(newest_row commit_sha) / $(newest_row refusals)"; fi
+
+# A build commit that was not pushed is on nobody's origin/main. The second
+# check refuses it, so the deploy stops before its install and writes no row.
+if DEPLOY_BUILD_OUTPUT="second build" DEPLOY_SKIP_PUSH=1 bash "$deployed/deploy-with-build-commit.sh" >"$work/out" 2>&1; then
+  fail "a build commit that was not pushed passed the second check: $(cat "$work/out")"
+elif unpushed="$(git -C "$deployed" rev-parse HEAD)" && [ "$unpushed" != "$unchanged" ] \
+     && grep -q "HEAD ${unpushed:0:9} is not on origin/main" "$work/out" && [ "$(newest_row commit_sha)" = "$unchanged" ]; then
+  pass "the second check refuses a build commit that was not pushed, and no row is written"
+else fail "unpushed build commit: $(cat "$work/out") row: $(newest_row commit_sha)"; fi
+git -C "$deployed" push -q
 
 # Deploy A checks and waits; meanwhile a commit lands and deploy B runs whole.
 # Each passes the revision of the artifact it built, so both rows are clean.
