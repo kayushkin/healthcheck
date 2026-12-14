@@ -30,7 +30,11 @@
 #     DEPLOY_GATE_BUILT_REVISION. It remains clean when HEAD moves after that
 #     artifact was built, flags a missing or different artifact revision, and
 #     never falls back to HEAD when neither a check nor an artifact identifies
-#     what was deployed.
+#     what was deployed;
+#   - record flags a row whose binary is stamped vcs.modified=true
+#     (DEPLOY_GATE_BUILT_MODIFIED), and a Go tree's row that passes a revision
+#     but no vcs.modified; a tree with no go.mod may leave it unset; check warns
+#     about untracked files and lets the deploy go ahead; detach carries it.
 #
 # Usage: scripts/deploy-gate-selftest.sh     (exit 0 = all pinned)
 
@@ -251,9 +255,9 @@ set -euo pipefail
 ( cd "$(dirname "$0")" && "$HOME/bin/deploy-gate" check )
 bash -c "${DEPLOY_MIDDLE:-true}"
 if [ -n "${DEPLOY_BUILT_REVISION_FILE:-}" ]; then
-  ( cd "$(dirname "$0")" && DEPLOY_GATE_BUILT_REVISION="$(cat "$DEPLOY_BUILT_REVISION_FILE")" "$HOME/bin/deploy-gate" record )
+  ( cd "$(dirname "$0")" && DEPLOY_GATE_BUILT_REVISION="$(cat "$DEPLOY_BUILT_REVISION_FILE")" DEPLOY_GATE_BUILT_MODIFIED="${DEPLOY_BUILT_MODIFIED-false}" "$HOME/bin/deploy-gate" record )
 elif [ -n "${DEPLOY_BUILT_REVISION:-}" ]; then
-  ( cd "$(dirname "$0")" && DEPLOY_GATE_BUILT_REVISION="$DEPLOY_BUILT_REVISION" "$HOME/bin/deploy-gate" record )
+  ( cd "$(dirname "$0")" && DEPLOY_GATE_BUILT_REVISION="$DEPLOY_BUILT_REVISION" DEPLOY_GATE_BUILT_MODIFIED="${DEPLOY_BUILT_MODIFIED-false}" "$HOME/bin/deploy-gate" record )
 else
   ( cd "$(dirname "$0")" && "$HOME/bin/deploy-gate" record )
 fi
@@ -265,9 +269,9 @@ cd "$(dirname "$0")"
 "$HOME/bin/deploy-gate" check
 bash -c "${DEPLOY_MIDDLE:-true}"
 if [ -n "${DEPLOY_BUILT_REVISION_FILE:-}" ]; then
-  DEPLOY_GATE_BUILT_REVISION="$(cat "$DEPLOY_BUILT_REVISION_FILE")" "$HOME/bin/deploy-gate" record
+  DEPLOY_GATE_BUILT_REVISION="$(cat "$DEPLOY_BUILT_REVISION_FILE")" DEPLOY_GATE_BUILT_MODIFIED="${DEPLOY_BUILT_MODIFIED-false}" "$HOME/bin/deploy-gate" record
 elif [ -n "${DEPLOY_BUILT_REVISION:-}" ]; then
-  DEPLOY_GATE_BUILT_REVISION="$DEPLOY_BUILT_REVISION" "$HOME/bin/deploy-gate" record
+  DEPLOY_GATE_BUILT_REVISION="$DEPLOY_BUILT_REVISION" DEPLOY_GATE_BUILT_MODIFIED="${DEPLOY_BUILT_MODIFIED-false}" "$HOME/bin/deploy-gate" record
 else
   "$HOME/bin/deploy-gate" record
 fi
@@ -344,6 +348,44 @@ if DEPLOY_BUILT_REVISION="$checked" bash "$deployed/deploy.sh" >"$work/out" 2>&1
    && [ -z "$(newest_row refusals)" ] && [ -z "$(newest_row override_reason)" ] && ! grep -q "flagged" "$work/out"; then
   pass "a matching measured artifact revision is recorded clean"
 else fail "matching artifact revision: $(cat "$work/out") row: $(newest_row commit_sha) / $(newest_row refusals)"; fi
+
+# vcs.modified: Go stamps true when the tree held untracked files that are not
+# ignored, which check lets through. The fixture's deploy scripts are untracked,
+# so check warns about them before the build.
+checked="$(git -C "$deployed" rev-parse HEAD)"
+if DEPLOY_BUILT_REVISION="$checked" DEPLOY_BUILT_MODIFIED=true bash "$deployed/deploy.sh" >"$work/out" 2>&1 \
+   && [ "$(newest_row commit_sha)" = "$checked" ] \
+   && newest_row refusals | grep -q "^built artifact is stamped vcs.modified=true" \
+   && [ "$(newest_row override_reason)" = "$artifact_provenance_reason" ]; then
+  pass "an artifact stamped vcs.modified=true flags the row"
+else fail "modified artifact: $(cat "$work/out") row: $(newest_row commit_sha) / $(newest_row refusals)"; fi
+
+if grep -q "untracked files that are not ignored: .*deploy.sh" "$work/out" && grep -q "stamped vcs.modified=true, and record flags its row" "$work/out"; then
+  pass "check warns about untracked files before the build, and lets the deploy go ahead"
+else fail "untracked warning: $(cat "$work/out")"; fi
+
+checked="$(git -C "$deployed" rev-parse HEAD)"
+if DEPLOY_BUILT_REVISION="$checked" DEPLOY_BUILT_MODIFIED="" bash "$deployed/deploy.sh" >"$work/out" 2>&1 \
+   && [ "$(newest_row commit_sha)" = "$checked" ] \
+   && newest_row refusals | grep -q "^built artifact's vcs.modified was not passed as DEPLOY_GATE_BUILT_MODIFIED"; then
+  pass "a Go tree that passes a revision but no vcs.modified is flagged"
+else fail "missing vcs.modified: $(cat "$work/out") row: $(newest_row commit_sha) / $(newest_row refusals)"; fi
+
+checked="$(git -C "$deployed" rev-parse HEAD)"
+if DEPLOY_BUILT_REVISION="$checked" DEPLOY_BUILT_MODIFIED=yes bash "$deployed/deploy.sh" >"$work/out" 2>&1 \
+   && newest_row refusals | grep -q "^built artifact vcs.modified 'yes' is neither true nor false"; then
+  pass "a vcs.modified that is neither true nor false is flagged"
+else fail "malformed vcs.modified: $(cat "$work/out") row: $(newest_row commit_sha) / $(newest_row refusals)"; fi
+
+# A deploy with no go.mod builds no Go binary, so it has no vcs.modified to pass.
+git -C "$deployed" rm -q go.mod; git -C "$deployed" commit -qm "no Go here"; git -C "$deployed" push -q
+checked="$(git -C "$deployed" rev-parse HEAD)"
+if DEPLOY_BUILT_REVISION="$checked" DEPLOY_BUILT_MODIFIED="" bash "$deployed/deploy.sh" >"$work/out" 2>&1 \
+   && [ "$(newest_row commit_sha)" = "$checked" ] && [ -z "$(newest_row refusals)" ]; then
+  pass "a tree with no go.mod may leave vcs.modified unset and still record clean"
+else fail "non-Go tree without vcs.modified: $(cat "$work/out") row: $(newest_row commit_sha) / $(newest_row refusals)"; fi
+printf 'module example.com/deployed-store\n\ngo 1.21\n' >"$deployed/go.mod"
+git -C "$deployed" add go.mod; git -C "$deployed" commit -qm "Go again"; git -C "$deployed" push -q
 
 if bash "$deployed/record-only.sh" >"$work/out" 2>&1; then
   fail "record without a check or artifact revision was allowed"
@@ -452,14 +494,14 @@ cat >"$work/fake-bin/sudo" <<'SH'
 #!/usr/bin/env bash
 for argument in "$@"; do
   case "$argument" in --property=StandardOutput=append:*) echo "${argument#--property=StandardOutput=append:}" >>"$DETACH_TARGETS" ;; esac
-  case "$argument" in --setenv=DEPLOY_GATE_BUILT_REVISION=*) echo "$argument" >>"$DETACH_CARRIED" ;; esac
+  case "$argument" in --setenv=DEPLOY_GATE_BUILT_REVISION=*|--setenv=DEPLOY_GATE_BUILT_MODIFIED=*) echo "$argument" >>"$DETACH_CARRIED" ;; esac
 done
 SH
 chmod +x "$work/fake-bin/sudo"
 artifact_revision_to_carry="$(git -C "$deployed" rev-parse HEAD)"
 detach_once() {
   (cd "$work/repos/some-store" && PATH="$work/fake-bin:$PATH" DETACH_TARGETS="$work/detach-targets" DETACH_CARRIED="$work/detach-carried" \
-    DEPLOY_GATE_BUILT_REVISION="$artifact_revision_to_carry" \
+    DEPLOY_GATE_BUILT_REVISION="$artifact_revision_to_carry" DEPLOY_GATE_BUILT_MODIFIED=false \
     "$gate" detach "$work/home/.cache/shared-deploy.log" -- true)
 }
 : >"$work/detach-targets"
@@ -472,8 +514,9 @@ second_log="$(sed -n 2p "$work/detach-targets")"
 if [ -n "$first_log" ] && [ -n "$second_log" ] && [ "$first_log" != "$second_log" ] \
    && grep -q "first run still building" "$first_log" \
    && [ "$(readlink "$work/home/.cache/shared-deploy.log")" = "$second_log" ] \
-   && grep -qx -- "--setenv=DEPLOY_GATE_BUILT_REVISION=$artifact_revision_to_carry" "$work/detach-carried"; then
-  pass "a detached deploy carries its artifact revision and keeps overlapping logs separate"
+   && grep -qx -- "--setenv=DEPLOY_GATE_BUILT_REVISION=$artifact_revision_to_carry" "$work/detach-carried" \
+   && grep -qx -- "--setenv=DEPLOY_GATE_BUILT_MODIFIED=false" "$work/detach-carried"; then
+  pass "a detached deploy carries its artifact revision and vcs.modified, and keeps overlapping logs separate"
 else fail "shared detach log: first=$first_log second=$second_log link=$(readlink "$work/home/.cache/shared-deploy.log" || true)"; fi
 
 echo

@@ -9,8 +9,9 @@
 #                         checked, for record.
 #   deploy-gate record    run last, after the service is up. Appends the deploy
 #                         to repo-store's ledger. A Go deploy passes its built
-#                         binary's vcs.revision as DEPLOY_GATE_BUILT_REVISION;
-#                         without it, the row is flagged rather than guessed.
+#                         binary's vcs.revision as DEPLOY_GATE_BUILT_REVISION
+#                         and its vcs.modified as DEPLOY_GATE_BUILT_MODIFIED;
+#                         without them, the row is flagged rather than guessed.
 #   deploy-gate status    print what check would say, exit 0 either way.
 #   deploy-gate register  register this tree, and every sibling tree its Go build
 #                         reads, with repo-store, as the main clone of its repo.
@@ -110,13 +111,24 @@
 #
 # A Go deploy that can read its completed artifact must call:
 #
-#   DEPLOY_GATE_BUILT_REVISION="$(go version -m ./program | awk ...)" deploy-gate record
+#   DEPLOY_GATE_BUILT_REVISION="$(go version -m ./program | awk ...)" \
+#   DEPLOY_GATE_BUILT_MODIFIED="$(go version -m ./program | awk ...)" deploy-gate record
 #
 # `record` writes that full revision as the ledger's commit. The check note is
 # source provenance, not evidence of what the compiler produced. A missing or
 # different artifact revision flags the row. With a check but no handoff, the
 # row keeps the checked commit only as an explicitly unmeasured fallback. With
 # neither, record refuses rather than inventing a revision from HEAD.
+#
+# DEPLOY_GATE_BUILT_MODIFIED is the binary's vcs.modified, `true` or `false`;
+# a deploy of several binaries passes `true` if any of them says so. Go stamps
+# `true` when the tree held anything its commit does not, and that includes
+# untracked files that are not ignored, which check lets through: an untracked
+# .go file in a package folder is compiled in. So `true` flags the row, and so
+# does a Go tree (one with a go.mod at its top) that passes a revision but no
+# vcs.modified. A deploy with no go.mod, whose artifact has no such stamp, may
+# leave it unset. Measured 2026-12-14: videostack@7d23978 was recorded clean
+# while its binary said vcs.modified=true, because of two untracked JSON files.
 #
 # WHY DETACH REPORTS BACK
 #
@@ -393,7 +405,7 @@ BRIDGE_HEALTH_WAIT_SECONDS="${DEPLOY_GATE_BRIDGE_HEALTH_WAIT_SECONDS:-180}"
 # What the detached run needs from its caller's environment, whatever the repo.
 # record names the deployer from CLAUDE_CODE_SESSION_ID and AI_AGENT, and must
 # see an override; the report goes to LLM_BRIDGE_SESSION_ID.
-detach_carried_variables=(HOME PATH LLM_BRIDGE_SESSION_ID CLAUDE_CODE_SESSION_ID AI_AGENT DEPLOY_GATE_OVERRIDE DEPLOY_GATE_BUILT_REVISION)
+detach_carried_variables=(HOME PATH LLM_BRIDGE_SESSION_ID CLAUDE_CODE_SESSION_ID AI_AGENT DEPLOY_GATE_OVERRIDE DEPLOY_GATE_BUILT_REVISION DEPLOY_GATE_BUILT_MODIFIED)
 
 # write_detached_report_provenance <checked|recorded> <full revision> — keep the
 # one revision a detached session report may name. A separate gate process runs
@@ -759,6 +771,13 @@ case "$mode" in
       [ -n "${DEPLOY_GATE_OVERRIDE// /}" ] || die "DEPLOY_GATE_OVERRIDE is set but empty: an override needs its reason"
       echo "deploy-gate: OVERRIDDEN — \"$DEPLOY_GATE_OVERRIDE\". The ledger will keep these refusals and this reason." >&2
     fi
+    # Untracked files do not stop a deploy, but Go stamps a binary built beside
+    # them vcs.modified=true, and record flags that row. Say so before the build.
+    untracked="$(git -C "$top" status --porcelain --untracked-files=normal | sed -n 's/^?? //p')"
+    if [ -n "$untracked" ]; then
+      echo "deploy-gate: warning — untracked files that are not ignored: $(printf '%s\n' "$untracked" | head -3 | tr '\n' ' ')" >&2
+      echo "deploy-gate: a Go binary built here is stamped vcs.modified=true, and record flags its row" >&2
+    fi
     # The deploy goes ahead from here: note the commit checked, for record.
     run_id="$(deploy_run_id)" || die "could not work out which deploy run called check, so record could not find the commit checked; the deploy was stopped before it began"
     mkdir -p "$check_notes_dir"
@@ -808,6 +827,20 @@ case "$mode" in
       [ "$checked_sha" = "$head_sha" ] \
         || refusals+=("HEAD moved from ${checked_sha:0:9} to ${head_sha:0:9} between check and record: without a measured artifact revision, the build source is unknown")
     fi
+    # The binary's own vcs.modified says whether its commit holds all of its
+    # source; check cannot, since it lets untracked files through.
+    built_modified="${DEPLOY_GATE_BUILT_MODIFIED:-}"
+    case "$built_modified" in
+      false) ;;
+      true)
+        refusals+=("built artifact is stamped vcs.modified=true: the tree it was built from held files ${deployed_sha:0:9} does not, such as untracked files that are not ignored, which check lets through") ;;
+      "")
+        if [ -n "$built_revision" ] && [ -f "$top/go.mod" ]; then
+          refusals+=("built artifact's vcs.modified was not passed as DEPLOY_GATE_BUILT_MODIFIED: whether ${deployed_sha:0:9} holds all of the binary's source is unmeasured")
+        fi ;;
+      *)
+        refusals+=("built artifact vcs.modified '$built_modified' is neither true nor false: whether ${deployed_sha:0:9} holds all of the binary's source is unmeasured") ;;
+    esac
     on_default=false
     if [ -n "$trunk" ] && git -C "$top" merge-base --is-ancestor "$deployed_sha" "$trunk"; then on_default=true; fi
     if [ "${#refusals[@]}" -gt 0 ] && [ -z "${DEPLOY_GATE_OVERRIDE:-}" ]; then
