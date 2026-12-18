@@ -257,6 +257,8 @@ services:
   - name: harness-logins
     type: http
     llm_bridge_route: /machines/harness-login-problems
+    # Only a newer sign-in on each affected machine can confirm recovery.
+    harness_login_outages_file: "~/.local/state/healthcheck/harness-login-outages.json"
 
   # Codex agent: ephemeral `codex app-server` process spawned by
   # llm-bridge-codex. Probe the auth token + process freshness; recover by

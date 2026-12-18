@@ -169,6 +169,7 @@ type Checker struct {
 	now             func() time.Time
 
 	machineHealth *machineHealthState
+	harnessLogins map[string]*harnessLoginMonitor
 
 	// cpuBusyWindows holds the samples of each sustained_cpu_busy resource,
 	// by resource name. Guarded by mu.
@@ -187,6 +188,7 @@ func New(cfg *Config) *Checker {
 		history:        make(map[string][]uptimeRecord),
 		now:            time.Now,
 		machineHealth:  newMachineHealthState(cfg.MachineHealth),
+		harnessLogins:  make(map[string]*harnessLoginMonitor),
 		cpuBusyWindows: make(map[string]*cpuBusyWindow),
 	}
 	c.measureResource = c.measureHostResource
@@ -198,6 +200,16 @@ func New(cfg *Config) *Checker {
 			Unit:       svc.Unit,
 			SystemUnit: svc.SystemUnit,
 			URL:        svc.URL,
+		}
+		if svc.LLMBridgeRoute == harnessLoginProblemsRoute {
+			c.harnessLogins[svc.Name] = newHarnessLoginMonitor(svc.openLoginProblems)
+			if len(svc.openLoginProblems) > 0 {
+				// A saved outage already crossed the alert threshold.
+				state := c.states[svc.Name]
+				state.Status = StatusDown
+				state.ConsecutiveFails = cfg.AlertThreshold
+				state.LastError = "waiting for confirmation of previous login problems"
+			}
 		}
 	}
 	for _, res := range cfg.Resources {
@@ -440,6 +452,9 @@ func (c *Checker) checkHTTP(svc ServiceConfig) error {
 		timeout = 10 * time.Second
 	}
 	client := &http.Client{Timeout: timeout}
+	if svc.LLMBridgeRoute == harnessLoginProblemsRoute {
+		return c.checkHarnessLogins(client, svc)
+	}
 	if svc.LLMBridgeRoute != "" {
 		return c.checkLLMBridgeRoute(client, svc)
 	}
@@ -458,15 +473,7 @@ func (c *Checker) checkHTTP(svc ServiceConfig) error {
 // passes only on a 2xx: a 401 or 403 there is a check that cannot see what it
 // watches, which must not read as healthy.
 func (c *Checker) checkLLMBridgeRoute(client *http.Client, svc ServiceConfig) error {
-	if c.config.LLMBridgeServiceToken == "" {
-		return fmt.Errorf("%s is not set, so %s cannot be called", llmBridgeServiceTokenEnvironmentVariable, svc.URL)
-	}
-	request, err := http.NewRequest(http.MethodGet, svc.URL, nil)
-	if err != nil {
-		return err
-	}
-	request.Header.Set("X-LLM-Bridge-Service-Token", c.config.LLMBridgeServiceToken)
-	resp, err := client.Do(request)
+	resp, err := c.requestBridgeRoute(context.Background(), client, svc.URL)
 	if err != nil {
 		return err
 	}

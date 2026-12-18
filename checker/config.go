@@ -188,6 +188,10 @@ type ServiceConfig struct {
 	// the bridge's service token and passes only on a 2xx, because every
 	// route there needs a credential and a 4xx means the check is wrong.
 	LLMBridgeRoute string `yaml:"llm_bridge_route,omitempty"`
+	// HarnessLoginOutagesFile lets an open alert outlive a restart of
+	// healthcheck itself, even when the bridge is still waiting for reports.
+	HarnessLoginOutagesFile string `yaml:"harness_login_outages_file,omitempty"`
+	openLoginProblems       []loginProblem
 }
 
 type ResourceConfig struct {
@@ -252,6 +256,11 @@ func LoadConfig(path string) (*Config, error) {
 	}
 	if err := cfg.leaveOutSwitchedOffChecks(os.Getenv); err != nil {
 		return nil, err
+	}
+	for i := range cfg.Services {
+		if err := cfg.Services[i].loadLoginOutages(); err != nil {
+			return nil, fmt.Errorf("check %s: %w", cfg.Services[i].Name, err)
+		}
 	}
 	if err := cfg.validateDeepHealth(); err != nil {
 		return nil, err

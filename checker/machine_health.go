@@ -20,7 +20,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net/http"
 	"net/url"
@@ -106,17 +105,6 @@ func (view peerConnectionView) serverName() string {
 	return view.Connection.DisplayName
 }
 
-// bridgeHTTPStatusError is a non-2xx answer from llm-bridge-server.
-type bridgeHTTPStatusError struct {
-	URL        string
-	StatusCode int
-	Body       string
-}
-
-func (e *bridgeHTTPStatusError) Error() string {
-	return fmt.Sprintf("GET %s answered %d: %s", e.URL, e.StatusCode, e.Body)
-}
-
 // machineStatsSource is one bridge's machines as last read.
 type machineStatsSource struct {
 	key string
@@ -161,34 +149,6 @@ func newMachineHealthState(machineHealth *MachineHealthConfig) *machineHealthSta
 	return state
 }
 
-// getFromBridge reads one operator route of llm-bridge-server into out.
-func (c *Checker) getFromBridge(ctx context.Context, path string, out any) error {
-	address := strings.TrimSuffix(c.config.LLMBridgeURL, "/") + path
-	if c.config.LLMBridgeServiceToken == "" {
-		return fmt.Errorf("GET %s: %s is not set, and llm-bridge-server answers its operator routes only to the service token",
-			address, llmBridgeServiceTokenEnvironmentVariable)
-	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
-	if err != nil {
-		return err
-	}
-	request.Header.Set("X-LLM-Bridge-Service-Token", c.config.LLMBridgeServiceToken)
-	request.Header.Set("Accept", "application/json")
-	response, err := c.machineHealth.httpClient.Do(request)
-	if err != nil {
-		return err
-	}
-	defer response.Body.Close()
-	if response.StatusCode < 200 || response.StatusCode > 299 {
-		body, _ := io.ReadAll(io.LimitReader(response.Body, 512))
-		return &bridgeHTTPStatusError{URL: address, StatusCode: response.StatusCode, Body: strings.TrimSpace(string(body))}
-	}
-	if err := json.NewDecoder(response.Body).Decode(out); err != nil {
-		return fmt.Errorf("GET %s: decode answer: %w", address, err)
-	}
-	return nil
-}
-
 // checkMachineHealth reads every source and judges every machine on it.
 func (c *Checker) checkMachineHealth() {
 	machineHealth := c.config.MachineHealth
@@ -209,13 +169,13 @@ func (c *Checker) checkMachineHealth() {
 	var localOverviews []machineStatsOverview
 	var peerViews []peerConnectionView
 	var localErrors []string
-	if err := c.getFromBridge(ctx, "/machines/stats", &localOverviews); err != nil {
+	if err := c.readBridgeJSON(ctx, c.machineHealth.httpClient, "/machines/stats", &localOverviews); err != nil {
 		localErrors = append(localErrors, err.Error())
 	} else {
 		local.overviews, local.readOnce = localOverviews, true
 	}
 	peerListRead := true
-	if err := c.getFromBridge(ctx, "/peer-connections", &peerViews); err != nil {
+	if err := c.readBridgeJSON(ctx, c.machineHealth.httpClient, "/peer-connections", &peerViews); err != nil {
 		localErrors = append(localErrors, err.Error())
 		peerListRead = false
 	}
@@ -290,7 +250,7 @@ func (c *Checker) checkMachineHealth() {
 func (c *Checker) readPeerMachineStats(ctx context.Context, source *machineStatsSource) {
 	var overviews []machineStatsOverview
 	path := "/peer-connections/" + url.PathEscape(source.peerConnectionID) + "/proxy/machines/stats"
-	err := c.getFromBridge(ctx, path, &overviews)
+	err := c.readBridgeJSON(ctx, c.machineHealth.httpClient, path, &overviews)
 	if err == nil {
 		source.overviews, source.readOnce = overviews, true
 		delete(c.machineHealth.peersNotServingMachineStats, source.peerConnectionID)
