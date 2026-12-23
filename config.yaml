@@ -421,6 +421,15 @@ services:
     command: ["/usr/local/bin/server-backup-status"]
     expect_output: "ok"
 
+  # The nightly database dump, copied to another machine. The server backup
+  # above leaves out the folder the dumps are written to, so that copy is the
+  # only one that survives this server. This fails when no copy has finished
+  # in 30 hours, whether the dump, the copy or the other machine is at fault.
+  - name: database-dump-copy
+    type: command
+    command: ["/home/kayushkincom/repos/healthcheck/scripts/database-dump-copy-status.sh"]
+    expect_output: "ok"
+
   # Tier 1, a fifth axis, and the mirror of the one above: --elf asks whether a
   # file that was never source got committed, --nul asks whether a file that IS
   # source is still readable as text.
