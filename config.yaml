@@ -180,6 +180,22 @@ services:
     unit: article-store
     auto_restart: true
 
+  # The blog at claxonpost.com/blog/.
+  - name: claxonpost
+    type: systemd
+    unit: claxonpost
+    auto_restart: true
+
+  # Claxon's Discord channel and the memory its sessions share. claxon-channel
+  # is its own word on whether it reaches Discord and the bridge.
+  - name: claxon
+    type: systemd
+    unit: claxon
+    auto_restart: true
+  - name: claxon-channel
+    type: http
+    url: http://localhost:8351/health
+
   - name: voice-intake
     type: systemd
     unit: voice-intake
