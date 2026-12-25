@@ -84,6 +84,7 @@ discord_alerts:
     - earlyoom
     - postgres
     - harness-logins
+    - google-messages-texts
 
 # Drives, batteries and reporting of every machine connected to the bridge at
 # llm_bridge_url, and of the machines on the servers it is connected to. Each
@@ -172,9 +173,6 @@ services:
     unit: quote-store
     auto_restart: true
 
-  # Google Messages for web into Matrix (repo gmessages-web-bridge). Healthy
-  # means the service runs; whether the Mac's Chrome is feeding it shows in
-  # its journal, not here.
   - name: article-store
     type: systemd
     unit: article-store
@@ -281,6 +279,14 @@ services:
     llm_bridge_route: /machines/harness-login-problems
     # Only a newer sign-in on each affected machine can confirm recovery.
     harness_login_outages_file: "~/.local/state/healthcheck/harness-login-outages.json"
+
+  # Texts from Google Messages for web, inside llm-bridge-server: 503 when no
+  # Messages tab in the Chrome that reads them has asked for work in 30
+  # minutes, with what the extension last said about its tab. Posted to
+  # Discord: from 2026-11-16 to 2026-12-25 no text arrived and nothing said so.
+  - name: google-messages-texts
+    type: http
+    llm_bridge_route: /messaging/google-messages/extension-health
 
   # Codex agent: ephemeral `codex app-server` process spawned by
   # llm-bridge-codex. Probe the auth token + process freshness; recover by
