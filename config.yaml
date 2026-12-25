@@ -196,6 +196,12 @@ services:
     type: http
     url: http://localhost:8351/health
 
+  # The family tree site.
+  - name: family-history
+    type: systemd
+    unit: family-history
+    auto_restart: true
+
   - name: voice-intake
     type: systemd
     unit: voice-intake
