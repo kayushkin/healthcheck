@@ -200,6 +200,12 @@ services:
     unit: family-history
     auto_restart: true
 
+  # Things looked out for on local marketplaces (dash /marketplace).
+  - name: marketplace-watch
+    type: systemd
+    unit: marketplace-watch
+    auto_restart: true
+
   - name: voice-intake
     type: systemd
     unit: voice-intake
