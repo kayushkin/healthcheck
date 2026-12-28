@@ -206,6 +206,12 @@ services:
     unit: marketplace-watch
     auto_restart: true
 
+  # The sound routing of the audio devices at home (the library's Sound page).
+  - name: home-audio
+    type: systemd
+    unit: home-audio
+    auto_restart: true
+
   - name: voice-intake
     type: systemd
     unit: voice-intake
