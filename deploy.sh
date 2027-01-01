@@ -79,6 +79,7 @@ cp "$BINARY" "$BIN_DIR/$BINARY"
 # The fleet's deploy gate lives in this repo and is installed from here, so
 # every other deploy.sh calls one copy (~/bin/deploy-gate) and none inlines it.
 install -m 755 scripts/deploy-gate.sh "$BIN_DIR/deploy-gate"
+scripts/install-build-output-cleaner.sh
 
 echo "==> Starting $SERVICE..."
 systemctl --user daemon-reload

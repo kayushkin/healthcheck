@@ -77,6 +77,22 @@ retrying. Without the budget the mirror image of the 811k loop ran unbounded a
 second time: 1,325 futile restarts in 24h against the *system* `kayushkin.service`
 once the *user* unit of the same name took its port.
 
+## Deleting unused compiler output
+
+`build-output-cleaner list` shows what compilers left on a machine, who uses
+it and what can go, as JSON. `build-output-cleaner clean` deletes what nothing
+used for two days. A machine needs `~/.config/build-output-cleaner/settings.json`:
+
+```json
+{
+  "search": ["~/repos"],
+  "shared": [],
+  "agent_transcripts": ["~/.claude/projects", "~/.codex/sessions"],
+  "unused_for": "48h",
+  "agent_quiet_for": "2h"
+}
+```
+
 ## API
 
 - `GET /api/status` — full status of all services + version drift info
