@@ -2,7 +2,8 @@
 // keeps what it answered.
 //
 //	build-agent ask -tree DIR -commit SHA -run ID   deploy-gate asks; exit 3 means hold
-//	build-agent answer N go|hold -because "why"     the agent answers
+//	build-agent answer N go|hold -because "why"     the agent answers; a hold adds
+//	                                                -wait-for "what" when it will deploy later
 //	build-agent deploy REPO -because "why"          the agent puts live what it held
 //	build-agent watch                               for a schedule: merges, previews, open holds
 //	build-agent list [-last N] [-markdown]          what it decided
@@ -29,7 +30,7 @@ import (
 	"github.com/kayushkin/healthcheck/internal/buildagent"
 )
 
-const usage = `usage: build-agent ask -tree DIR -commit SHA -run ID | answer N go|hold -because "why" | deploy REPO -because "why" | watch | list [-last N] [-markdown] | show N | mark N right|wrong [-note "why"]`
+const usage = `usage: build-agent ask -tree DIR -commit SHA -run ID | answer N go|hold -because "why" [-wait-for "what"] | deploy REPO -because "why" | watch | list [-last N] [-markdown] | show N | mark N right|wrong [-note "why"]`
 
 // permitVariable names the decision by which the agent deploys by itself.
 const permitVariable = "BUILD_AGENT_DECISION"
@@ -87,6 +88,7 @@ func run(arguments []string, out io.Writer) error {
 		}
 		return ask(agent, settings, request, out)
 	case "answer":
+		waitFor := flags.String("wait-for", "", "what has to happen before the agent puts it live")
 		names, err := positional(flags, rest, 2)
 		if err != nil {
 			return err
@@ -95,7 +97,7 @@ func run(arguments []string, out io.Writer) error {
 		if err != nil {
 			return err
 		}
-		decision, err := agent.Answer(id, names[1], *because, ownSession())
+		decision, err := agent.Answer(id, names[1], *because, *waitFor, ownSession())
 		if err != nil {
 			return err
 		}
@@ -220,10 +222,14 @@ func ask(agent *buildagent.Agent, settings buildagent.Settings, request buildage
 			repoID = repo.RepoStoreID
 		}
 	}
+	later := "They go out with the next deploy that is worth one."
+	if decision.WaitFor != "" {
+		later = "The build agent puts them live itself, with everything that landed by then, once this has happened: " + decision.WaitFor
+	}
 	fmt.Fprintf(out, `build-agent: NOT NOW (decision %d): %s
-build-agent: nothing is lost. The commits are on the main branch; the build agent puts them live when the time has come, and everything that landed by then with them.
+build-agent: nothing is lost. The commits are on the main branch. %s
 build-agent: so go on, and do not ask again for the same commits. If the person wants it live now, offer them: bridge-button "Put %s live now" --deploy %d
-`, decision.ID, decision.Because, decision.Repo, repoID)
+`, decision.ID, decision.Because, later, decision.Repo, repoID)
 	return errHeld
 }
 
@@ -255,6 +261,9 @@ func list(out io.Writer, decisions []buildagent.Decision, last int, markdown boo
 		answer := decision.Answer
 		if answer == "" {
 			answer = "no answer yet"
+		}
+		if decision.WaitFor != "" {
+			answer += ", waiting for: " + strings.ReplaceAll(decision.WaitFor, "|", "/")
 		}
 		if decision.LogOnly {
 			answer += " (log only)"

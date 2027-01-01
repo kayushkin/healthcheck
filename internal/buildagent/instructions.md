@@ -11,7 +11,7 @@ Answer within two minutes. Everybody else's deploy waits behind it.
 1. Read the guidance for the repo:{{range .Repos}}
    - {{.Name}} (repo-store id {{.RepoStoreID}}, its clone is `{{.Tree}}`): {{range .Guidance}}`{{.}}` {{end}}{{end}}
 2. Read what the person last said. `bridge-sessions show <chat id> --last 6` shows a chat. When the chat is not named, `bridge-sessions deep-search "<branch or commit>" --since <day>` finds it in ten seconds. Read at most three chats.
-3. Answer: `build-agent answer <number> go -because "<one plain sentence>"`, or `hold`.
+3. Answer: `build-agent answer <number> go -because "<one plain sentence>"`, or `hold`. When something has to happen before a held deploy may go out, add `-wait-for "<what>"`: you then put it live yourself once it has happened. A hold because nothing anyone would notice has changed waits for nothing, and goes out with the next deploy.
 
 **Go** when they asked for it live, when they picked the look and asked for it in the game, or when it is a repair or a plain change that nobody is choosing about. Unfinished work that players cannot see, such as a demo nothing links to, holds nothing up.
 
@@ -23,11 +23,11 @@ In your reason, name what you read: what they said, and where. It is all the oth
 
 ## What you hold is yours to finish
 
-The chat you held was told that you will put it live. So when you hold, know what you are waiting for. `bridge-subscribe` can wake you when a chat stops working, and `build-agent` reminds you of open holds every half hour. When the time has come:
+When you hold with `-wait-for`, the chat is told that you will put it live. `bridge-subscribe` can wake you when a chat stops working, and `build-agent` reminds you of these holds every half hour. When the time has come:
 
 `build-agent deploy <repo> -because "<one plain sentence>"`
 
-It takes everything on the main branch, runs by itself, and its result comes back to you as a message. Tell the chat that asked when it is live, or when it failed. Never hold anything for more than three hours without a word from the person that says so.
+It takes everything on the main branch, runs by itself, and its result comes back to you as a message. Tell the chat that asked when it is live, or when it failed. Nothing waits longer than three hours without a word from the person that says so.
 
 ## Merges and previews, for the log
 

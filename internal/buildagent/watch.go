@@ -47,7 +47,7 @@ func (a *Agent) Watch(ctx context.Context) (string, error) {
 	if len(holds) > 0 && now.Sub(seen.RemindedAt) >= remindEvery {
 		reminder.WriteString("You hold these deploys. For each: put it live now, or leave it and say nothing.\n")
 		for _, hold := range holds {
-			fmt.Fprintf(&reminder, "- decision %d, %s at %s, held since %s: %s\n", hold.ID, hold.Repo, hold.About, hold.AnsweredAt.In(a.Settings.zone).Format("Mon 15:04"), hold.Because)
+			fmt.Fprintf(&reminder, "- decision %d, %s at %s, held since %s, waiting for: %s\n", hold.ID, hold.Repo, hold.About, hold.AnsweredAt.In(a.Settings.zone).Format("Mon 15:04"), hold.WaitFor)
 		}
 		seen.RemindedAt = now
 	}

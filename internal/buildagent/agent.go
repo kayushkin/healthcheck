@@ -136,7 +136,7 @@ func deployQuestion(repo Repo, live string, waiting []string, request DeployRequ
 	}
 	for _, hold := range holds {
 		if hold.Repo == repo.Name {
-			fmt.Fprintf(&text, "You held this repo's last deploy, decision %d on %s: %s\n", hold.ID, hold.AnsweredAt.In(settings.zone).Format("Mon 15:04"), hold.Because)
+			fmt.Fprintf(&text, "You held this repo's last deploy, decision %d on %s: %s It waits for: %s\n", hold.ID, hold.AnsweredAt.In(settings.zone).Format("Mon 15:04"), hold.Because, hold.WaitFor)
 		}
 	}
 	switch {
@@ -205,14 +205,17 @@ func unix(written string) time.Time {
 	return time.Unix(seconds, 0)
 }
 
-// Answer keeps what the agent decided. Only its own chat may answer: a chat
+// Answer keeps what the agent decided, and for a hold what it waits for. Only its own chat may answer: a chat
 // that wants to deploy must not permit itself.
-func (a *Agent) Answer(id int, answer, because, session string) (Decision, error) {
+func (a *Agent) Answer(id int, answer, because, waitFor, session string) (Decision, error) {
 	if answer != Go && answer != Hold {
 		return Decision{}, fmt.Errorf("the answer is %q or %q", Go, Hold)
 	}
 	if because = oneLine(because); because == "" {
 		return Decision{}, errors.New("say why, with -because")
+	}
+	if waitFor = oneLine(waitFor); waitFor != "" && answer != Hold {
+		return Decision{}, errors.New("only a hold waits for something")
 	}
 	if err := a.onlyTheAgent(session); err != nil {
 		return Decision{}, err
@@ -223,7 +226,7 @@ func (a *Agent) Answer(id int, answer, because, session string) (Decision, error
 			if decision.AnsweredBy == ByAgent && !decision.LogOnly {
 				return fmt.Errorf("decision %d is answered already: %s", id, decision.Answer)
 			}
-			decision.Answer, decision.AnsweredBy, decision.Because, decision.AnsweredAt = answer, ByAgent, because, a.Now()
+			decision.Answer, decision.AnsweredBy, decision.Because, decision.WaitFor, decision.AnsweredAt = answer, ByAgent, because, waitFor, a.Now()
 		case ByNobody:
 			decision.LateAnswer = answer + ": " + because
 		default:

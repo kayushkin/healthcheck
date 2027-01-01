@@ -129,10 +129,14 @@ func (s *scene) commit(message string) string {
 
 // answers plays an agent that always says this.
 func (s *scene) answers(answer, because string) {
+	waitFor := ""
+	if answer == Hold {
+		waitFor = "their word"
+	}
 	s.bridge.onSend = func(string) {
 		all, _ := s.agent.Decisions()
 		own, _ := s.agent.chatOf(deciding)
-		if _, err := s.agent.Answer(all[len(all)-1].ID, answer, because, own.SessionID); err != nil {
+		if _, err := s.agent.Answer(all[len(all)-1].ID, answer, because, waitFor, own.SessionID); err != nil {
 			s.t.Errorf("answer: %v", err)
 		}
 	}
@@ -223,7 +227,7 @@ func TestAnAgentThatDoesNotAnswerStopsNothing(t *testing.T) {
 	s := newScene(t)
 	late := s.ask(DeployRequest{RunID: "one"})
 	own, _ := s.agent.chatOf(deciding)
-	kept, err := s.agent.Answer(late.ID, Hold, "still choosing", own.SessionID)
+	kept, err := s.agent.Answer(late.ID, Hold, "still choosing", "", own.SessionID)
 	if err != nil || kept.Answer != Go || kept.LateAnswer != "hold: still choosing" {
 		t.Errorf("a late answer: %+v, %v", kept, err)
 	}
@@ -233,7 +237,7 @@ func TestOnlyTheAgentAnswers(t *testing.T) {
 	s := newScene(t)
 	s.bridge.onSend = func(string) {
 		for _, session := range []string{"", "br_asker"} {
-			if _, err := s.agent.Answer(1, Go, "I want to", session); err == nil {
+			if _, err := s.agent.Answer(1, Go, "I want to", "", session); err == nil {
 				t.Errorf("the chat %q answered its own question", session)
 			}
 			if _, _, err := s.agent.Permit("game", "I want to", session); err == nil {
@@ -324,7 +328,7 @@ func TestWatchLogsMergesAndRemindsOfHolds(t *testing.T) {
 	if logs.SessionID == "" || decides.SessionID == logs.SessionID {
 		t.Errorf("a deploy waits behind the log: %q and %q", decides.SessionID, logs.SessionID)
 	}
-	if _, err := s.agent.Answer(1, Go, "a repair", logs.SessionID); err != nil {
+	if _, err := s.agent.Answer(1, Go, "a repair", "", logs.SessionID); err != nil {
 		t.Error(err)
 	}
 	s.bridge.onSend = nil
@@ -366,5 +370,27 @@ func TestPreviewsOfOneWorkingCopyAreOneDecision(t *testing.T) {
 	}
 	if _, err := s.agent.Mark(all[0].ID, "maybe", ""); err == nil {
 		t.Error("a decision was marked maybe")
+	}
+}
+
+func TestAHoldThatWaitsForNothingIsNotRemindedOf(t *testing.T) {
+	s := newScene(t)
+	s.commit("Words only")
+	s.bridge.onSend = func(string) {
+		own, _ := s.agent.chatOf(deciding)
+		if _, err := s.agent.Answer(1, Go, "a repair", "the rest", own.SessionID); err == nil {
+			t.Error("a go that waits for something was taken")
+		}
+		if _, err := s.agent.Answer(1, Hold, "nobody would notice it", "", own.SessionID); err != nil {
+			t.Error(err)
+		}
+	}
+	if decision := s.ask(DeployRequest{RunID: "one"}); decision.Answer != Hold {
+		t.Fatalf("decision = %+v", decision)
+	}
+	s.agent.Settings.Repos[0].MergeLog = ""
+	s.now = s.now.Add(3 * time.Hour)
+	if did, err := s.agent.Watch(context.Background()); err != nil || did != "nothing to ask" {
+		t.Error(did, err)
 	}
 }

@@ -46,7 +46,10 @@ type Decision struct {
 	AnsweredBy string    `json:"answered_by,omitempty"`
 	Because    string    `json:"because,omitempty"`
 	AnsweredAt time.Time `json:"answered_at,omitzero"`
-	LateAnswer string    `json:"late_answer,omitempty"` // what the agent said after the deploy had gone ahead
+	// WaitFor is what a held deploy waits for: the agent puts it live then. A
+	// hold that waits for nothing goes out with the next deploy.
+	WaitFor    string `json:"wait_for,omitempty"`
+	LateAnswer string `json:"late_answer,omitempty"` // what the agent said after the deploy had gone ahead
 
 	// What a person made of it.
 	Verdict     string `json:"verdict,omitempty"` // right or wrong
@@ -141,7 +144,8 @@ func (d decisions) change(id int, change func(*Decision) error) (Decision, error
 	return decision, err
 }
 
-// openHolds are the deploys held with nothing put live since, one per repo.
+// openHolds are the deploys that wait for something, with nothing put live
+// since, one per repo.
 func openHolds(all []Decision) []Decision {
 	last := map[string]Decision{}
 	for _, decision := range all {
@@ -151,7 +155,7 @@ func openHolds(all []Decision) []Decision {
 	}
 	var open []Decision
 	for _, decision := range last {
-		if decision.Answer == Hold {
+		if decision.Answer == Hold && decision.WaitFor != "" {
 			open = append(open, decision)
 		}
 	}
