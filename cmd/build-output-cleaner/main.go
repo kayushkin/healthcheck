@@ -86,12 +86,12 @@ func run(arguments []string, in io.Reader, out io.Writer) error {
 			return err
 		}
 		defer unlock()
-		return clean(cleaner, home, out)
+		return clean(cleaner, out)
 	}
 	return fmt.Errorf("%s", usage)
 }
 
-func clean(cleaner *buildoutput.Cleaner, home string, out io.Writer) error {
+func clean(cleaner *buildoutput.Cleaner, out io.Writer) error {
 	listing := cleaner.List()
 	var going []buildoutput.Entry
 	for _, entry := range listing.Entries {
@@ -99,15 +99,11 @@ func clean(cleaner *buildoutput.Cleaner, home string, out io.Writer) error {
 			going = append(going, entry)
 		}
 	}
-	before, err := freeBytes(home)
+	disks, err := disksOf(append(append([]string{}, cleaner.Settings.Search...), cleaner.Settings.Shared...))
 	if err != nil {
 		return err
 	}
 	removals := cleaner.Delete(going, false)
-	after, err := freeBytes(home)
-	if err != nil {
-		return err
-	}
 	deleted := 0
 	for _, removal := range removals {
 		if removal.Outcome == buildoutput.Deleted {
@@ -117,13 +113,20 @@ func clean(cleaner *buildoutput.Cleaner, home string, out io.Writer) error {
 	}
 	for _, entry := range listing.Entries {
 		if entry.Verdict != buildoutput.CanGo {
-			fmt.Fprintf(out, "%-7s %7s  %s: %s\n", entry.Verdict, gigabytes(entry.SizeBytes), entry.Path, entry.Reason)
+			fmt.Fprintf(out, "%-7s %7s  %s: %s\n", entry.Verdict, gigabytes(entry.FreedBytes), entry.Path, entry.Reason)
 		}
 	}
 	for _, problem := range listing.Problems {
 		fmt.Fprintln(out, "problem:", problem)
 	}
-	fmt.Fprintf(out, "%s: deleted %d folders; %s free, %s before\n", listing.Machine, deleted, gigabytes(after), gigabytes(before))
+	fmt.Fprintf(out, "%s: deleted %d folders\n", listing.Machine, deleted)
+	for _, disk := range disks {
+		now, err := freeBytes(disk.folder)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "the disk of %s: %s free, %s before\n", disk.folder, gigabytes(now), gigabytes(disk.free))
+	}
 	if err := failures(removals); err != nil {
 		return err
 	}
@@ -174,6 +177,40 @@ func onlyOne(settingsPath string) (func(), error) {
 		return nil, fmt.Errorf("another run is deleting")
 	}
 	return func() { file.Close() }, nil
+}
+
+type disk struct {
+	folder string // the first of the folders that lie on it
+	free   int64
+}
+
+// disksOf gives each disk once that holds one of these folders. A machine may
+// build on another disk than its home folder's.
+func disksOf(folders []string) ([]disk, error) {
+	var disks []disk
+	seen := map[uint64]bool{}
+	for _, pattern := range folders {
+		matches, err := filepath.Glob(pattern)
+		if err != nil {
+			return nil, err
+		}
+		for _, folder := range matches {
+			var about syscall.Stat_t
+			if err := syscall.Stat(folder, &about); err != nil {
+				return nil, err
+			}
+			if seen[about.Dev] {
+				continue
+			}
+			seen[about.Dev] = true
+			free, err := freeBytes(folder)
+			if err != nil {
+				return nil, err
+			}
+			disks = append(disks, disk{folder, free})
+		}
+	}
+	return disks, nil
 }
 
 func freeBytes(path string) (int64, error) {
