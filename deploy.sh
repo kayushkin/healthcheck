@@ -80,6 +80,10 @@ cp "$BINARY" "$BIN_DIR/$BINARY"
 # every other deploy.sh calls one copy (~/bin/deploy-gate) and none inlines it.
 install -m 755 scripts/deploy-gate.sh "$BIN_DIR/deploy-gate"
 scripts/install-build-output-cleaner.sh
+# The agent deploy-gate asks. Renamed into place: a deploy may be waiting in it.
+go build -o "$BIN_DIR/build-agent.new" ./cmd/build-agent
+mv "$BIN_DIR/build-agent.new" "$BIN_DIR/build-agent"
+echo "    build-agent installed"
 
 echo "==> Starting $SERVICE..."
 systemctl --user daemon-reload

@@ -38,7 +38,10 @@
 #   - record flags a row whose binary is stamped vcs.modified=true
 #     (DEPLOY_GATE_BUILT_MODIFIED), and a Go tree's row that passes a revision
 #     but no vcs.modified; a tree with no go.mod may leave it unset; check warns
-#     about untracked files and lets the deploy go ahead; detach carries it.
+#     about untracked files and lets the deploy go ahead; detach carries it;
+#   - with a build agent installed, check asks it about the fit tree with its
+#     commit and deploy run; its "not now" stops the deploy before the build,
+#     an agent that fails does not, and an unfit tree is never asked about.
 #
 # Usage: scripts/deploy-gate-selftest.sh     (exit 0 = all pinned)
 
@@ -539,6 +542,36 @@ elif grep -q "/health did not answer within 3s, so the bridge is down; session b
   pass "with the bridge down, the report gives up after the wait and says why"
 else fail "bridge-down report: $(cat "$work/out")"; fi
 
+# --- the build agent ---------------------------------------------------------
+# A stand-in that writes down how it was called and exits as the case says.
+cat >"$HOME/bin/build-agent" <<'SH'
+#!/usr/bin/env bash
+echo "$*" >>"$BUILD_AGENT_ASKED"
+echo "build-agent: the stand-in's reason"
+exit "$BUILD_AGENT_EXIT"
+SH
+chmod +x "$HOME/bin/build-agent"
+deploy_with_build_agent() {
+  : >"$work/build-agent-asked"; rm -f "$work/built"
+  BUILD_AGENT_ASKED="$work/build-agent-asked" BUILD_AGENT_EXIT="$1" DEPLOY_BUILT_REVISION="$(git -C "$deployed" rev-parse HEAD)" \
+    DEPLOY_MIDDLE="touch '$work/built'" bash "$deployed/deploy.sh" >"$work/out" 2>&1
+}
+if deploy_with_build_agent 0 && [ -e "$work/built" ] \
+   && grep -qE "^ask -tree $deployed -commit $(git -C "$deployed" rev-parse HEAD) -run [0-9a-f-]+-[0-9]+-[0-9]+$" "$work/build-agent-asked"; then
+  pass "check asks the build agent about the tree, its commit and its deploy run"
+else fail "asking the build agent: $(cat "$work/build-agent-asked" "$work/out")"; fi
+if deploy_with_build_agent 3; then fail "the build agent said not now and the deploy went ahead"
+elif [ ! -e "$work/built" ] && grep -q "the stand-in's reason" "$work/out"; then pass "the build agent's \"not now\" stops the deploy before it builds, with its reason"
+else fail "a held deploy: $(cat "$work/out")"; fi
+if deploy_with_build_agent 1 && [ -e "$work/built" ] && grep -q "could not be asked" "$work/out"; then
+  pass "a build agent that fails stops nothing, and check says so"
+else fail "a failing build agent: $(cat "$work/out")"; fi
+echo change >>"$deployed/go.mod"
+if ! deploy_with_build_agent 0 && [ ! -s "$work/build-agent-asked" ]; then pass "a tree that is not fit is refused without asking the build agent"
+else fail "an unfit tree and the build agent: $(cat "$work/build-agent-asked" "$work/out")"; fi
+git -C "$deployed" checkout -q go.mod
+rm "$HOME/bin/build-agent"
+
 # --- two detached deploys that share one log path -----------------------------
 # A stand-in sudo records where systemd-run would send the unit's output and
 # starts nothing. The first run then "writes" to its file; the second detach
@@ -548,14 +581,14 @@ cat >"$work/fake-bin/sudo" <<'SH'
 #!/usr/bin/env bash
 for argument in "$@"; do
   case "$argument" in --property=StandardOutput=append:*) echo "${argument#--property=StandardOutput=append:}" >>"$DETACH_TARGETS" ;; esac
-  case "$argument" in --setenv=DEPLOY_GATE_BUILT_REVISION=*|--setenv=DEPLOY_GATE_BUILT_MODIFIED=*) echo "$argument" >>"$DETACH_CARRIED" ;; esac
+  case "$argument" in --setenv=DEPLOY_GATE_BUILT_REVISION=*|--setenv=DEPLOY_GATE_BUILT_MODIFIED=*|--setenv=BUILD_AGENT_DECISION=*) echo "$argument" >>"$DETACH_CARRIED" ;; esac
 done
 SH
 chmod +x "$work/fake-bin/sudo"
 artifact_revision_to_carry="$(git -C "$deployed" rev-parse HEAD)"
 detach_once() {
   (cd "$work/repos/some-store" && PATH="$work/fake-bin:$PATH" DETACH_TARGETS="$work/detach-targets" DETACH_CARRIED="$work/detach-carried" \
-    DEPLOY_GATE_BUILT_REVISION="$artifact_revision_to_carry" DEPLOY_GATE_BUILT_MODIFIED=false \
+    DEPLOY_GATE_BUILT_REVISION="$artifact_revision_to_carry" DEPLOY_GATE_BUILT_MODIFIED=false BUILD_AGENT_DECISION=7 \
     "$gate" detach "$work/home/.cache/shared-deploy.log" -- true)
 }
 : >"$work/detach-targets"
@@ -569,8 +602,9 @@ if [ -n "$first_log" ] && [ -n "$second_log" ] && [ "$first_log" != "$second_log
    && grep -q "first run still building" "$first_log" \
    && [ "$(readlink "$work/home/.cache/shared-deploy.log")" = "$second_log" ] \
    && grep -qx -- "--setenv=DEPLOY_GATE_BUILT_REVISION=$artifact_revision_to_carry" "$work/detach-carried" \
-   && grep -qx -- "--setenv=DEPLOY_GATE_BUILT_MODIFIED=false" "$work/detach-carried"; then
-  pass "a detached deploy carries its artifact revision and vcs.modified, and keeps overlapping logs separate"
+   && grep -qx -- "--setenv=DEPLOY_GATE_BUILT_MODIFIED=false" "$work/detach-carried" \
+   && grep -qx -- "--setenv=BUILD_AGENT_DECISION=7" "$work/detach-carried"; then
+  pass "a detached deploy carries its artifact revision, vcs.modified and the build agent's decision, and keeps overlapping logs separate"
 else fail "shared detach log: first=$first_log second=$second_log link=$(readlink "$work/home/.cache/shared-deploy.log" || true)"; fi
 
 echo

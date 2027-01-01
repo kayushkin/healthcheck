@@ -89,6 +89,15 @@
 # The deploy goes ahead and the ledger keeps the refusals and the reason
 # forever. There is no quiet way through. An empty reason is refused.
 #
+# THE BUILD AGENT
+#
+# A fit tree may still be the wrong thing to put live now: a look someone is
+# still choosing, or the first of five commits. Where ~/bin/build-agent
+# (cmd/build-agent) is installed and its settings name the repo, check asks it
+# once the tree is fit. "Not now" exits 1 with its reason. It answers for no
+# other repo, a pressed button and an override pass it, and when it cannot be
+# asked or does not answer in time the deploy goes ahead.
+#
 # The default branch is resolved exactly as repo-deploy-audit.sh resolves it, so
 # the gate and the audit can never disagree about what "main" is.
 #
@@ -429,7 +438,7 @@ BRIDGE_HEALTH_WAIT_SECONDS="${DEPLOY_GATE_BRIDGE_HEALTH_WAIT_SECONDS:-180}"
 # What the detached run needs from its caller's environment, whatever the repo.
 # record names the deployer from CLAUDE_CODE_SESSION_ID and AI_AGENT, and must
 # see an override; the report goes to LLM_BRIDGE_SESSION_ID.
-detach_carried_variables=(HOME PATH LLM_BRIDGE_SESSION_ID CLAUDE_CODE_SESSION_ID AI_AGENT DEPLOY_GATE_OVERRIDE DEPLOY_GATE_BUILT_REVISION DEPLOY_GATE_BUILT_MODIFIED)
+detach_carried_variables=(HOME PATH LLM_BRIDGE_SESSION_ID CLAUDE_CODE_SESSION_ID AI_AGENT BUILD_AGENT_DECISION DEPLOY_GATE_OVERRIDE DEPLOY_GATE_BUILT_REVISION DEPLOY_GATE_BUILT_MODIFIED)
 
 # write_detached_report_provenance <checked|recorded> <full revision> — keep the
 # one revision a detached session report may name. A separate gate process runs
@@ -802,8 +811,21 @@ case "$mode" in
       echo "deploy-gate: warning — untracked files that are not ignored: $(printf '%s\n' "$untracked" | head -3 | tr '\n' ' ')" >&2
       echo "deploy-gate: a Go binary built here is stamped vcs.modified=true, and record flags its row" >&2
     fi
-    # The deploy goes ahead from here: note the commit checked, for record.
     run_id="$(deploy_run_id)" || die "could not work out which deploy run called check, so record could not find the commit checked; the deploy was stopped before it began"
+    # The tree is fit; whether now is the time is a judgement. The build agent
+    # (cmd/build-agent) decides it for the repos in its settings and lets every
+    # other repo through. Only its "not now" stops a deploy: an agent that is
+    # broken, out of its week's money or silent does not.
+    if [ -x "$HOME/bin/build-agent" ]; then
+      build_agent_exit=0
+      "$HOME/bin/build-agent" ask -tree "$top" -commit "$head_sha" -run "$run_id" >&2 || build_agent_exit=$?
+      case "$build_agent_exit" in
+        0) ;;
+        3) exit 1 ;;
+        *) echo "deploy-gate: warning — the build agent could not be asked (exit $build_agent_exit, above); the deploy goes ahead" >&2 ;;
+      esac
+    fi
+    # The deploy goes ahead from here: note the commit checked, for record.
     mkdir -p "$check_notes_dir"
     # A note lives for one deploy; one a day old is from a deploy that never reached record.
     find "$check_notes_dir" -maxdepth 1 -type f -mmin +1440 -delete

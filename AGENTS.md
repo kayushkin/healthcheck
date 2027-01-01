@@ -46,6 +46,17 @@ A folder is in use when a process works in its tree or has one of its files open
 
 A shared build folder has a file `used`, whose time says when it was last used and whose lock says that it is in use, and its group has a `.lock`, held while one is handed out. The last one used of a group always stays, since a new one is copied from it.
 
+## The agent that decides what goes live
+
+`cmd/build-agent` (its work is in `internal/buildagent`) lets an agent decide whether now is the time to put a repo live. `deploy-gate check` refuses a tree that is not fit; the build agent judges a fit one: is this something the person asked for, or a look they are still choosing? It is two chats on llm-bridge-server, new ones each week, which read what the person said before they answer: one for the deploys that wait, one for the log below, so that no deploy waits behind a long list. `deploy.sh` installs it as `~/bin/build-agent`. Which repos it decides about, its model, its weekly limit and the files that guide it are host-local, in `~/.config/build-agent/settings.json`; a host without that file has no build agent, and every deploy goes through.
+
+- `ask` is what `deploy-gate check` runs. It waits `answer_within` for the answer, and exits 3 on a hold, with the reason and what to offer the person instead. **Only a hold stops a deploy.** A build agent that is broken, silent, or out of its week's money lets it go ahead, and the decision says so. A button the person pressed and `DEPLOY_GATE_OVERRIDE` go through without asking, and are kept as decisions too.
+- `answer` and `deploy` work only from the agent's own chat, so that no chat permits itself. `deploy` puts live what the agent held, through `deploy-gate detach`; `BUILD_AGENT_DECISION` carries its permit, which is good for one run.
+- `watch` is for a schedule. It asks what the agent would have decided about the merges and previews since the last time, which stops nothing, and reminds it of open holds.
+- `list`, `show N` and `mark N right|wrong -note "…"` are for reading the decisions and saying what one was worth. Each is a file under `decisions/` in the settings' `directory`, beside `lessons.md`, which the agent keeps from what was marked wrong.
+
+What it is told about its job is `internal/buildagent/instructions.md`, written into its folder each time it is woken. To let it control merges or previews too, have that step ask as `deploy-gate` does, once its log shows that its answers can be trusted.
+
 ## The outside probe
 
 `cmd/outside-probe` runs on a different machine and is the alert path for when this host is too sick to send its own. Every `OUTSIDE_PROBE_INTERVAL` (60s) it GETs `OUTSIDE_PROBE_URL` with `OUTSIDE_PROBE_TIMEOUT` (10s); a timeout, a connection error, a non-200 answer or `ok: false` is a failure. After `OUTSIDE_PROBE_FAILURES_BEFORE_ALERT` (3) in a row it posts as a Discord bot, with the token in `OUTSIDE_PROBE_DISCORD_BOT_TOKEN`, to the channel in `OUTSIDE_PROBE_DISCORD_CHANNEL_ID`; it repeats every `OUTSIDE_PROBE_REPEAT_EVERY` (15m) while the host stays down, and posts once on recovery; a post that fails is tried again on the next check. It refuses to start without the token or the channel id, or with a channel id that is not all digits. Each setting but the token can also be a flag. It imports only the standard library and `internal/discordbot`. `deploy/outside-probe.service` is its user unit; it reads `%h/.config/outside-probe/outside-probe.env` and will not start without it. Where it is installed is in the noteboard note above.

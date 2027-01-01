@@ -93,6 +93,37 @@ used for two days. A machine needs `~/.config/build-output-cleaner/settings.json
 }
 ```
 
+## Asking an agent before a deploy
+
+`deploy-gate check` refuses a tree that is not fit to deploy. With
+`build-agent` set up, it also asks an agent whether now is the time: the agent
+reads what the person said in their chats, and says go, or not now and why. It
+stops only the repos in `~/.config/build-agent/settings.json`, and when it does
+not answer the deploy goes ahead. `build-agent list` shows what it decided.
+
+```json
+{
+  "bridge_url": "http://127.0.0.1:8160",
+  "service_token_file": "~/.config/bridge-token.env",
+  "principal_id": "principal_000001",
+  "instance_id": "a-claude-code-instance",
+  "model": "claude-sonnet-5-6",
+  "effort": "medium",
+  "chat_name": "Build agent",
+  "weekly_limit_usd": 50,
+  "time_zone": "America/New_York",
+  "directory": "~/.local/state/build-agent",
+  "answer_within": "5m",
+  "log_every": "2h",
+  "repos": [{
+    "name": "my-game",
+    "repo_store_id": 7,
+    "tree": "~/repos/my-game",
+    "guidance": ["~/skills/when-to-release/SKILL.md"]
+  }]
+}
+```
+
 ## API
 
 - `GET /api/status` — full status of all services + version drift info
